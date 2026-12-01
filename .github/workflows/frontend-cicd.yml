@@ -164,7 +164,8 @@ jobs:
   # [CHANGEMENT] MAIR-1009: not on main any more. There the only build is the image's, in
   # release-dev (the Dockerfile runs `npm run build` itself and nothing reused this job's output);
   # a build error still fails the pipeline before anything is pushed. Pull requests keep this
-  # quick check before their ZAP / k6 stacks.
+  # quick check. ZAP and k6 no longer run on pull requests: like the APIs and BFFs they
+  # are staging gates of promote-staging.yml, on the published `dev-<sha>` image.
   build:
     name: Build Check (Next.js)
     if: github.ref != 'refs/heads/main'
@@ -257,85 +258,6 @@ jobs:
             node_auth_token=NODE_AUTH_TOKEN
           scan_fail_on_findings: ${{ inputs.image_scan_fail_on_findings }}
 
-
-  security_tests:
-    name: Dynamic Security Tests (OWASP ZAP)
-    runs-on: ubuntu-latest
-    # [CHANGEMENT] MAIR-468: bounded like the BFF test jobs; without it a hung stack held a
-    # runner for GitHub's 6 h default and starved the whole org's queue.
-    timeout-minutes: 25
-    # [CHANGEMENT] MAIR-494: pull requests to `main` only, where the front's stack builds the
-    # image locally. The published `dev-<sha>` image is tested by promote-staging.yml (staging
-    # gate), no longer on `main` after release-dev.
-    needs: [build, test]
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      # [NOUVEAU] MAIR-493: the job's steps are a composite action of this repo; only `actions/`
-      # is checked out, so that the consumer's tools (`eslint .`, jest, cargo...) never see it.
-      - name: Checkout CICD Tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: mairie360/CICD
-          ref: ${{ inputs.cicd_version }}
-          path: cicd-repo
-          sparse-checkout: actions
-
-      - name: Run ZAP Security Scan via Docker Compose
-        timeout-minutes: 15
-        uses: ./cicd-repo/actions/security/fronts
-        with:
-          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # [NOUVEAU] MAIR-468: dumps the containers left behind when the step timeout kills the stack.
-      - name: Dump container logs
-        if: failure()
-        uses: ./cicd-repo/actions/integration/container-logs
-
-  performance_tests:
-    name: Isolated Performance Tests (k6)
-    runs-on: ubuntu-latest
-    # [CHANGEMENT] MAIR-468: bounded like the BFF test jobs; without it a hung stack held a
-    # runner for GitHub's 6 h default and starved the whole org's queue.
-    timeout-minutes: 25
-    # [CHANGEMENT] MAIR-494: pull requests to `main` only, where the front's stack builds the
-    # image locally. The published `dev-<sha>` image is tested by promote-staging.yml (staging
-    # gate), no longer on `main` after release-dev.
-    needs: [build, test]
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      # [NOUVEAU] MAIR-493: the job's steps are a composite action of this repo; only `actions/`
-      # is checked out, so that the consumer's tools (`eslint .`, jest, cargo...) never see it.
-      - name: Checkout CICD Tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: mairie360/CICD
-          ref: ${{ inputs.cicd_version }}
-          path: cicd-repo
-          sparse-checkout: actions
-
-      - name: Run Performance Tests via Docker Compose
-        timeout-minutes: 15
-        uses: ./cicd-repo/actions/performance/fronts
-        with:
-          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # [NOUVEAU] MAIR-468: dumps the containers left behind when the step timeout kills the stack.
-      - name: Dump container logs
-        if: failure()
-        uses: ./cicd-repo/actions/integration/container-logs
-
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
@@ -347,8 +269,6 @@ jobs:
       - build
       - test
       - release-dev
-      - security_tests
-      - performance_tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools
