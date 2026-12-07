@@ -1,0 +1,131 @@
+"""MAIR-1340: the memory of the service under test is measured, capped and judged."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import memory_watch as mw  # noqa: E402
+
+TARGET = "ghcr.io/mairie360/mairie360-api:dev-abc1234"
+
+
+def state(**containers):
+    return {"target": TARGET, "interval": 2, "containers": containers}
+
+
+class Sizes(unittest.TestCase):
+    def test_mair_1340_docker_stats_sizes_are_read_in_mib(self):
+        self.assertEqual(mw.used_mib("123.4MiB / 7.6GiB"), 123.4)
+        self.assertEqual(mw.used_mib("1.5GiB / 7.6GiB"), 1536)
+        self.assertEqual(mw.used_mib("512KiB / 1GiB"), 0.5)
+        self.assertAlmostEqual(mw.used_mib("100MB / 1GB"), 95.367, places=2)
+        self.assertEqual(mw.used_mib("0B / 0B"), 0)
+        self.assertIsNone(mw.used_mib("--"))
+        self.assertIsNone(mw.used_mib(""))
+
+
+class Peaks(unittest.TestCase):
+    def test_mair_1340_the_peak_is_kept_and_the_target_flagged(self):
+        s = state()
+        mw.record(s, "api-1", TARGET, 120.0, TARGET)
+        mw.record(s, "api-1", TARGET, 310.26, TARGET)
+        mw.record(s, "api-1", TARGET, 200.0, TARGET)
+        mw.record(s, "postgres-1", "postgres:18", 90.0, TARGET)
+        self.assertEqual(s["containers"]["api-1"], {"image": TARGET, "peak_mib": 310.3, "target": True})
+        self.assertNotIn("target", s["containers"]["postgres-1"])
+
+    def test_mair_1340_the_docker_hub_prefix_does_not_hide_the_target(self):
+        self.assertTrue(mw.is_target("mairie360-api:local", "docker.io/mairie360-api:local"))
+        self.assertFalse(mw.is_target(TARGET, ""))
+        self.assertFalse(mw.is_target("ghcr.io/mairie360/auth-api:dev", TARGET))
+
+    def test_mair_1340_every_new_container_of_the_target_is_capped_once(self):
+        running = {"a1": ("api-1", TARGET), "p1": ("postgres-1", "postgres:18")}
+        self.assertEqual(mw.to_cap(running, set(), TARGET), ["a1"])
+        self.assertEqual(mw.to_cap(running, {"a1"}, TARGET), [])
+        # The next module's stack: same name, new container.
+        self.assertEqual(mw.to_cap({"a2": ("api-1", TARGET)}, {"a1"}, TARGET), ["a2"])
+        self.assertEqual(mw.to_cap(running, set(), ""), [])
+
+
+class Verdict(unittest.TestCase):
+    def test_mair_1340_within_budget_passes(self):
+        s = state(**{"api-1": {"image": TARGET, "peak_mib": 300.0, "target": True}})
+        self.assertEqual(mw.verdict(s, 384), [])
+
+    def test_mair_1340_over_budget_fails(self):
+        s = state(**{"api-1": {"image": TARGET, "peak_mib": 400.0, "target": True}})
+        self.assertEqual(mw.verdict(s, 384), ["api-1 peaked at 400.0 MiB, over its 384 MiB budget"])
+
+    def test_mair_1340_an_oom_kill_fails_even_under_the_budget(self):
+        s = state(**{"api-1": {"image": TARGET, "peak_mib": 380.0, "target": True, "oom_killed": True}})
+        self.assertEqual(mw.verdict(s, 384), ["api-1 was OOM-killed under its 384 MiB limit"])
+
+    def test_mair_1340_a_target_never_seen_fails(self):
+        s = state(**{"postgres-1": {"image": "postgres:18", "peak_mib": 90.0}})
+        self.assertEqual(len(mw.verdict(s, 384)), 1)
+        self.assertIn("never seen", mw.verdict(s, 384)[0])
+
+    def test_mair_1340_without_a_target_nothing_is_enforced(self):
+        s = {"target": "", "containers": {"front-1": {"image": "front:local", "peak_mib": 900.0}}}
+        self.assertEqual(mw.verdict(s, 256), [])
+
+
+class Summary(unittest.TestCase):
+    def test_mair_1340_the_summary_lists_the_target_first_with_its_verdict(self):
+        s = state(**{
+            "postgres-1": {"image": "postgres:18", "peak_mib": 500.0},
+            "api-1": {"image": TARGET, "peak_mib": 400.0, "target": True},
+        })
+        text = mw.summary(s, 384)
+        rows = [line for line in text.splitlines() if line.startswith("| `")]
+        self.assertTrue(rows[0].startswith("| `api-1`"))
+        self.assertIn("over budget", rows[0])
+        self.assertIn("**api-1 peaked at 400.0 MiB, over its 384 MiB budget**", text)
+
+
+class Report(unittest.TestCase):
+    def run_report(self, content, budget="384"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "state.json")
+            out = os.path.join(tmp, "summary.md")
+            if content is not None:
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(content, handle)
+            code = mw.main(["report", "--state", path, "--target", TARGET, "--budget-mib", budget, "--summary", out])
+            with open(out, encoding="utf-8") as handle:
+                return code, handle.read()
+
+    def test_mair_1340_report_publishes_the_peak_and_sets_the_exit_code(self):
+        ok = state(**{"api-1": {"image": TARGET, "peak_mib": 200.0, "target": True}})
+        code, text = self.run_report(ok)
+        self.assertEqual(code, 0)
+        self.assertIn("| `api-1` | `" + TARGET + "` | 200.0 | within budget |", text)
+        over = state(**{"api-1": {"image": TARGET, "peak_mib": 500.0, "target": True}})
+        self.assertEqual(self.run_report(over)[0], 1)
+
+    def test_mair_1340_a_missing_state_file_fails_when_a_target_is_given(self):
+        code, text = self.run_report(None)
+        self.assertEqual(code, 1)
+        self.assertIn("no container sampled", text)
+
+
+class Runner(unittest.TestCase):
+    def test_mair_1340_run_sh_keeps_the_exit_code_of_the_load_test(self):
+        script = os.path.join(os.path.dirname(HERE), "run.sh")
+        env = dict(os.environ, PATH="/nonexistent-docker:" + os.environ["PATH"], GITHUB_STEP_SUMMARY="")
+        # No target: nothing is enforced, the command's status is kept (docker may be missing).
+        self.assertEqual(subprocess.run([script, "", "256", "true"], env=env, check=False).returncode, 0)
+        self.assertEqual(subprocess.run([script, "", "256", "sh", "-c", "exit 3"], env=env, check=False).returncode, 3)
+        # A target never seen fails a run whose load test passed.
+        self.assertEqual(subprocess.run([script, TARGET, "384", "true"], env=env, check=False).returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

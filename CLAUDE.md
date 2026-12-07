@@ -307,6 +307,7 @@ actions/
   security/semgrep, security/gitleaks   cross-stack SAST / secret scan (security_sast job of every workflow but the fronts')
   security/semgrep-pypi, security/gitleaks-binary   same scans from the hash-checked Semgrep wheel / Gitleaks release binary, no Docker Hub pull (fronts, frontend-dev-exception.yml, lint.yml)
   performance/<stack>    load / bench test                                        apis bffs fronts (k6) db (schema bench)
+  performance/memory     memory_watch.py + run.sh of the k6 gates: not an action, run by apis / bffs / fronts
   e2e/<stack>            Playwright user journeys on the front's docker-compose-e2e.yml stack (promote-prod gate, MAIR-602)   fronts
   release/               docker-release, semantic-tag, publish-openapi-rust, publish-openapi-typescript, promote-openapi, release-folder, release-journal, accessibility-section, docker-manual-build,
                          frontend-dev-exception (check_policy.py of frontend-dev-exception.yml)
