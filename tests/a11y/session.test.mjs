@@ -70,3 +70,16 @@ test("the runner image matches the playwright dependency", () => {
   assert.match(image, /^mcr\.microsoft\.com\/playwright:v[\d.]+-noble@sha256:[0-9a-f]{64}$/);
   assert.equal(image.match(/:v([\d.]+)-/)[1], pkg.dependencies.playwright);
 });
+
+test("MAIR-1287 a __Host- session cookie is added Secure, so the browser keeps it on a localhost target", () => {
+  const scope = (cookie) => ({
+    target: "http://localhost:5000",
+    session: { jwt_secret: 'b"secret"', jwt_timeout: 600, cookie },
+    users: { agent: { id: 2, role: "user" } },
+  });
+  const prefixed = sessionCookie(scope("__Host-accessToken"), "agent", 1_000_000_000_000, {});
+  assert.equal(prefixed.name, "__Host-accessToken");
+  assert.equal(prefixed.secure, true);
+  assert.equal(sessionCookie(scope("__Secure-session"), "agent", 1_000_000_000_000, {}).secure, true);
+  assert.equal("secure" in sessionCookie(scope("accessToken"), "agent", 1_000_000_000_000, {}), false, "other names are unchanged");
+});

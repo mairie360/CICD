@@ -41,7 +41,7 @@
         "cookie": {
           "type": "string",
           "default": "accessToken",
-          "description": "Name of the session cookie set on the target origin."
+          "description": "Name of the session cookie set on the target origin. A name starting with __Host- or __Secure- is set Secure, which the browser keeps only on an https or http://localhost target."
         }
       }
     },
