@@ -10,6 +10,12 @@ inputs:
   image_ref:
     description: "Image under test, `<image>:dev-<sha_tag>` from the release-dev outputs (exported as IMAGE_REF)"
     required: true
+  memory_budget_mib:
+    description: >-
+      Memory budget of the service under test in MiB (MAIR-1340): its container is capped there
+      during the run and the job fails when it goes over it or is OOM-killed. Empty: 384, the memory limit of the merged mairie360-api in the chart.
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -23,7 +29,10 @@ runs:
       shell: bash
       env:
         IMAGE_REF: ${{ inputs.image_ref }}
+        MEMORY_BUDGET_MIB: ${{ inputs.memory_budget_mib }}
       run: |
         # `--exit-code-from k6-perf-test` fails the job when k6 exceeds its thresholds,
         # including the `operations_uncovered` one of the coverage gate.
-        ./performance_test.sh
+        # [NOUVEAU] MAIR-1340: memory of the run sampled beside it, the image under test capped at
+        # its budget; the peaks go to the job summary and a service over budget fails the job.
+        "${{ github.action_path }}/../memory/run.sh" "$IMAGE_REF" "${MEMORY_BUDGET_MIB:-384}" ./performance_test.sh

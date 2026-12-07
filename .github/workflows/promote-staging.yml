@@ -46,6 +46,13 @@ on:
         type: string
         default: "openapi-spec.json"
         description: "Committed OpenAPI contract of a BFF (same as the main pipeline's input)"
+      perf_memory_budget_mib:
+        description: >-
+          Memory budget in MiB of the service under test of the k6 gate (MAIR-1340). Empty: the
+          default of its stack (APIs 384, BFFs 512, fronts 256, the chart limits).
+        required: false
+        type: string
+        default: ""
       dry_run:
         required: false
         type: boolean
@@ -274,6 +281,7 @@ jobs:
         uses: ./cicd-repo/actions/performance/apis
         with:
           image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          memory_budget_mib: ${{ inputs.perf_memory_budget_mib }}
 
       - name: Run Performance Tests via Docker Compose (BFFs)
         if: inputs.stack == 'bffs'
@@ -282,6 +290,7 @@ jobs:
           image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
           npm_scope: ${{ inputs.npm_scope }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          memory_budget_mib: ${{ inputs.perf_memory_budget_mib }}
 
       - name: Run Performance Tests via Docker Compose (fronts)
         if: inputs.stack == 'fronts'
@@ -290,6 +299,7 @@ jobs:
         with:
           node_auth_token: ${{ secrets.GITHUB_TOKEN }}
           target_image: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          memory_budget_mib: ${{ inputs.perf_memory_budget_mib }}
 
       - name: Dump container logs
         if: failure()

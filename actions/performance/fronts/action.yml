@@ -14,6 +14,12 @@ inputs:
       requests, where the consumer's script builds the image locally
     required: false
     default: ""
+  memory_budget_mib:
+    description: >-
+      Memory budget of the service under test in MiB (MAIR-1340): its container is capped there
+      during the run and the job fails when it goes over it or is OOM-killed. Empty: 256, the memory limit of a front in the chart.
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -25,7 +31,11 @@ runs:
 
     - name: Run Performance Tests via Docker Compose
       shell: bash
-      run: ./performance_test.sh
+      # [NOUVEAU] MAIR-1340: memory of the run sampled beside it (see actions/performance/memory). On
+      # a pull request (no target_image, local build) the peaks are only reported.
+      run: |
+        "${{ github.action_path }}/../memory/run.sh" "$TARGET_IMAGE" "${MEMORY_BUDGET_MIB:-256}" ./performance_test.sh
       env:
         NODE_AUTH_TOKEN: ${{ inputs.node_auth_token }}
         TARGET_IMAGE: ${{ inputs.target_image }}
+        MEMORY_BUDGET_MIB: ${{ inputs.memory_budget_mib }}
