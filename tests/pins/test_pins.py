@@ -107,3 +107,33 @@ class ThirdPartyActionsPinnedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+STACK_WORKFLOWS = sorted(
+    path for path in WORKFLOWS.glob("*.yml")
+    if path.name.endswith("cicd.yml") and "workflow_call" in path.read_text(encoding="utf-8")
+)
+
+
+class ReusableWorkflowPermissionsTest(unittest.TestCase):
+    """MAIR-1304: a job of a stack workflow never inherits the caller's write scopes."""
+
+    def load(self, path):
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+
+    def test_mair_1304_stack_workflows_default_to_a_read_only_token(self):
+        self.assertTrue(STACK_WORKFLOWS)
+        for path in STACK_WORKFLOWS:
+            with self.subTest(workflow=path.name):
+                permissions = self.load(path).get("permissions")
+                self.assertIsInstance(permissions, dict, "no top-level permissions: jobs inherit the caller's write scopes")
+                self.assertNotIn("write", permissions.values())
+
+    def test_mair_1304_write_scopes_only_on_jobs_that_run_on_main(self):
+        for path in STACK_WORKFLOWS:
+            for name, job in self.load(path)["jobs"].items():
+                writes = [scope for scope, level in (job.get("permissions") or {}).items() if level == "write"]
+                if not writes:
+                    continue
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertIn("refs/heads/main", str(job.get("if", "")), f"{writes} granted to a job that also runs on pull requests")

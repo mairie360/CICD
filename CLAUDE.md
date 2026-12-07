@@ -350,6 +350,8 @@ Release, shared and notify actions:
 
 ## Per-stack workflow notes
 
+Every stack workflow (`*cicd.yml` called with `workflow_call`) declares top-level `permissions: contents: read` (plus `packages: read`): a job without its own block (lint, build, tests running the pull request's code) never inherits the caller job's write scopes, and only the release jobs gated on `refs/heads/main` request `write` (`tests/pins/test_pins.py`).
+
 | Workflow | Stack | Extra behavior |
 |---|---|---|
 | `APIs_cicd.yml` | Rust API | Check actions `*/apis` (`integration/apis` too). `cargo audit`, `cargo clippy -D warnings`, Semgrep + Gitleaks (`security_sast`, blocking by default since MAIR-416, `build` needs it); coverage via the downstream **`cargo cov` alias** (must run tests, enforce the threshold, and emit `codecov.json`) + Codecov upload (main / PR-to-main, `CODECOV_TOKEN` is a **required** secret); `unit_test` needs only `lint` and runs in parallel with `build` (so `release-dev` needs both); `build` only generates the OpenAPI spec (`openapi-spec` artifact, no release build since MAIR-999: the Dockerfile compiles the image), which `gdpr_contract` and the dev publication read; publishes OpenAPI (rust, `0.0.0-dev-<sha7>`). The integration (`./integration_test.sh`), ZAP and k6 stacks are staging gates of `promote-staging.yml` (MAIR-494): they log in to GHCR and export `IMAGE_REF=<image>:dev-<sha_tag>` so the compose stacks test the published image instead of rebuilding from `development.Dockerfile`; the ZAP and k6 jobs check out the full `cicd-repo/` for the OpenAPI coverage gate files. |
