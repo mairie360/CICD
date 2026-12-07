@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the consumer's performance_test.sh with the memory sampler of MAIR-1340 beside it, then
+# Runs the consumer's performance_test.sh with the memory sampler beside it, then
 # reports the peaks. Usage: run.sh <target image or ""> <budget MiB> <command...>
 set -uo pipefail
 target="$1"; budget="$2"; shift 2

@@ -48,7 +48,7 @@ on:
         description: "Committed OpenAPI contract of a BFF (same as the main pipeline's input)"
       perf_memory_budget_mib:
         description: >-
-          Memory budget in MiB of the service under test of the k6 gate (MAIR-1340). Empty: the
+          Memory budget in MiB of the service under test of the k6 gate. Empty: the
           default of its stack (APIs 384, BFFs 512, fronts 256, the chart limits).
         required: false
         type: string

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Memory of the containers of a k6 run (MAIR-1340).
+"""Memory of the containers of a k6 run.
 
 `sample` runs in the background while the consumer's `performance_test.sh` runs: every few
 seconds it reads `docker ps` and `docker stats`, caps the container of the image under test at

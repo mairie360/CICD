@@ -16,7 +16,7 @@ inputs:
     required: true
   memory_budget_mib:
     description: >-
-      Memory budget of the service under test in MiB (MAIR-1340): its container is capped there
+      Memory budget of the service under test in MiB: its container is capped there
       during the run and the job fails when it goes over it or is OOM-killed. Empty: 512, the memory limit of a BFF in the chart.
     required: false
     default: ""
@@ -56,7 +56,7 @@ runs:
         IMAGE_REF: ${{ inputs.image_ref }}
         NODE_AUTH_TOKEN: ${{ inputs.github_token }}
         MEMORY_BUDGET_MIB: ${{ inputs.memory_budget_mib }}
-      # [NOUVEAU] MAIR-1340: memory of the run sampled beside it (see actions/performance/memory).
+      # [NOUVEAU] memory of the run sampled beside it (see actions/performance/memory).
       run: |
         "${{ github.action_path }}/../memory/run.sh" "$IMAGE_REF" "${MEMORY_BUDGET_MIB:-512}" bash ./performance_test.sh
 
