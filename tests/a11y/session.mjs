@@ -46,5 +46,8 @@ export function sessionCookie(scope, userName, now = Date.now(), env = process.e
     throw new Error("no session key: export JWT_PRIVATE_KEY (the run's Ed25519 key) or set session.jwt_secret");
   }
   const token = privateKey ? signSessionJwt(claims, privateKey) : signJwt(claims, secret);
-  return { name: cookie, value: token, url: scope.target, httpOnly: true, sameSite: "Strict" };
+  // A `__Host-` / `__Secure-` cookie is refused by the browser unless it is Secure; Chromium keeps a Secure cookie
+  // on http://localhost, the origin a stack using such names opens.
+  const secure = /^__(Host|Secure)-/.test(cookie);
+  return { name: cookie, value: token, url: scope.target, httpOnly: true, sameSite: "Strict", ...(secure ? { secure } : {}) };
 }
