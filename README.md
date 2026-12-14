@@ -313,6 +313,33 @@ build: contracts are only bumped when the code needs a new route or field), and 
 of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
 pin and a table in the job summary.
 
+### Gates on every main push (`main_gates`)
+
+With `main_gates: true`, `APIs_cicd.yml` and `frontend-cicd.yml` call `main-gates.yml` after
+`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>:dev-<sha>`, one ZAP / k6 job per
+module, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
+built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `promote-staging.yml`.
+
+```yaml
+    with:
+      package_name: my-api
+      cicd_version: vX.Y.Z
+      main_gates: true
+      # gates_stack: bffs
+```
+
+The gates do not delay the dev image, but a failed one turns the run red, so `promote-staging`
+refuses the commit. When two merges follow each other, only the last one is tested: the older gates
+end `cancelled`, which keeps that commit promotable (its gates run again at promotion).
+
+### Weekly scan of the published images (`weekly-image-scan.yml`)
+
+Every Monday this repository scans with Trivy the `dev`, `staging` and `latest` images of each
+service (`actions/security/image-scan`), honouring the service's `.trivyignore`. A fixable
+HIGH / CRITICAL vulnerability, or a scan error, turns the run red and is sent to n8n. Run it by hand
+with `gh workflow run weekly-image-scan.yml -R mairie360/CICD`. Add a new published service to its
+matrix.
+
 ### Test stacks follow the stage (`UPSTREAM_TAG`, MAIR-998)
 
 The compose stacks of the services pull their upstreams (database, APIs, BFFs) as

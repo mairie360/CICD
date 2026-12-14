@@ -36,6 +36,16 @@ on:
         type: string
         default: "main"
         description: "Ref of mairie360/Database whose gdpr/inventory.yaml the GDPR contract check reads (MAIR-291)"
+      main_gates:
+        required: false
+        type: boolean
+        default: false
+        description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
+      gates_stack:
+        required: false
+        type: string
+        default: "apis"
+        description: "Stack of the main gates: apis | bffs (a BFF built by this workflow passes bffs, like in promote-staging)"
     secrets:
       # [CHANGEMENT] Claude key of the AI reviews (low-quota org secret, the only Claude key a
       # pull request run receives); without it the AI parts are skipped.
@@ -244,6 +254,21 @@ jobs:
           spec_file: ${{ runner.temp }}/openapi/openapi.json
 
 
+  # Opt-in gates on the image just released. They do not delay it, but a failure turns
+  # the run red, and promote-staging refuses the commit.
+  main_gates:
+    name: Main gates
+    if: inputs.main_gates && github.ref == 'refs/heads/main'
+    needs: release-dev
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/main-gates.yml
+    with:
+      stack: ${{ inputs.gates_stack }}
+      cicd_version: ${{ inputs.cicd_version }}
+      image_ref: ${{ needs.release-dev.outputs.image }}:dev-${{ needs.release-dev.outputs.sha_tag }}
+
   # [NOUVEAU] MAIR-291: the responses of the OpenAPI contract carry no credentials column of the
   # GDPR inventory (actions/security/gdpr-contract). A check job of every event: `release-dev` does
   # not need it, but promote-staging refuses a commit whose main run has a failed job (MAIR-494).
@@ -292,6 +317,7 @@ jobs:
       - build
       - unit_test
       - release-dev
+      - main_gates
       - gdpr_contract
     runs-on: ubuntu-latest
     steps:
