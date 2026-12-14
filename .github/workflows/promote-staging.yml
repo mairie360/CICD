@@ -6,7 +6,8 @@ name: Promote to Staging
 # pipeline is tested, then the same digest is tagged `staging-<sha>` / `staging`.
 #
 #   resolve   the commit (input, else main's newest) must have `dev-<sha>` and a green main run
-#   gates     staging gates on `<image>:dev-<sha>`: integration (APIs, BFFs), ZAP and k6 (APIs, BFFs, fronts)
+#   gates     staging gates on `<image>:dev-<sha>`: integration (APIs, BFFs), ZAP and k6 (APIs, BFFs, fronts),
+#             ZAP and k6 one job per module of `scripts/test-modules.sh` (MAIR-1406)
 #   dry_run   (MAIR-1007) the gates run, `promote` is skipped: nothing is tagged or published
 #   promote   environment Staging: retag by digest + OpenAPI staging package (the dev package
 #             republished, MAIR-999) + release journal
@@ -132,6 +133,37 @@ jobs:
   # Staging gates, on the published dev image of the commit. The database has none of its own:
   # its tests and schema bench run in the main pipeline, whose green run resolve requires.
   # ==========================================================================
+  # MAIR-1406: the ZAP and k6 gates run one job per module of the promoted repo, in parallel:
+  # `scripts/test-modules.sh zap|k6` lists them; a repo without it keeps one single pass (`all`).
+  modules:
+    name: List the test modules
+    if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      zap: ${{ steps.list.outputs.zap }}
+      k6: ${{ steps.list.outputs.k6 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: List the ZAP and k6 modules
+        id: list
+        uses: ./cicd-repo/actions/promote/test-modules
+
   # MAIR-262: the BFFs run their newman collection here too (`integration/bffs`); a failed
   # collection fails this job, and `promote` refuses any failed gate.
   integration_tests:
@@ -186,9 +218,18 @@ jobs:
         uses: ./cicd-repo/actions/integration/container-logs
 
   security_tests:
-    name: Dynamic Security Tests (OWASP ZAP)
-    if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
-    needs: resolve
+    name: Dynamic Security Tests (OWASP ZAP) (${{ matrix.module }})
+    if: >-
+      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
+      && needs.modules.outputs.zap != '[]'
+    needs: [resolve, modules]
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.zap) }}
+    # One module per job (MAIR-1406); `all` is the single pass of a repo without a listing.
+    env:
+      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
     runs-on: ubuntu-latest
     # 60 min for the BFF and API stacks, 25 for the fronts. The single business API
     # (MAIR-1233) scans one pass per module (server, core, project, calendar, message,
@@ -244,9 +285,18 @@ jobs:
         uses: ./cicd-repo/actions/integration/container-logs
 
   performance_tests:
-    name: Isolated Performance Tests (k6)
-    if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
-    needs: resolve
+    name: Isolated Performance Tests (k6) (${{ matrix.module }})
+    if: >-
+      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
+      && needs.modules.outputs.k6 != '[]'
+    needs: [resolve, modules]
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.k6) }}
+    # One module per job (MAIR-1406); `all` is the single pass of a repo without a listing.
+    env:
+      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
     runs-on: ubuntu-latest
     # Same bounds as the ZAP job: the single business API runs one k6 pass per module
     # (about 4 min each), so the API stacks get the BFFs' 60 min (MAIR-1391).
@@ -301,7 +351,7 @@ jobs:
 
   promote:
     name: Release Staging
-    needs: [resolve, integration_tests, security_tests, performance_tests]
+    needs: [resolve, modules, integration_tests, security_tests, performance_tests]
     # The gates of the other stacks are skipped; every gate that ran must have passed: a failed
     # `integration_tests` (an API or BFF collection, MAIR-262) is a 'failure' here and blocks it.
     # [CHANGEMENT] MAIR-1007: skipped in a dry run, so no Staging / Prod approval is requested.

@@ -272,6 +272,19 @@ workflow per environment, each calling a reusable workflow of this repo. No imag
 | Environment | `Staging` | `Prod` |
 | Publishes | `staging-<sha>` / `staging`, `@mairie360/<name>-openapi@0.0.0-staging.<sha>` (APIs: 7 chars, BFFs: 40) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>` |
 
+**One ZAP / k6 job per module (MAIR-1406).** A repo whose scans run in several self-contained passes
+(the merged API, BFF and front, one pass per module or section) lists them in an executable
+`scripts/test-modules.sh <zap|k6>`, one name per line (`[a-z0-9-]+`, `all` is reserved). The `modules`
+job of `promote-staging.yml` runs it on the promoted commit (`actions/promote/test-modules`; plain
+runner: bash, git, node, python3, no Docker, no `node_modules`), and `security_tests` /
+`performance_tests` become a matrix over that list (`fail-fast: false`, job `… (<module>)`) with
+`TEST_MODULES=<module>` in the job env: the repo's `security_test.sh` / `performance_test.sh` run
+that module only, and with `TEST_MODULES` unset they still run every module in a row, as they do
+locally. Without the script the gate keeps one job (`all`, `TEST_MODULES` empty: a consumer script must
+treat empty and unset alike); an empty list skips
+the gate. Each module starts its own stack, so its pass must stay self-contained (its own seed, the
+coverage gate on the operations it owns).
+
 Prod computes the version with a semantic-release dry run on the promoted commit, which is usually
 behind main's tip (Renovate keeps merging): `actions/promote/next-version` pushes the commit as
 `main` to a local bare mirror and points the repository URL at it (`url.<mirror>.insteadOf`), so
