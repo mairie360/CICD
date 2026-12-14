@@ -113,6 +113,32 @@ jobs:
           node_version: ${{ inputs.node_version }}
           node_auth_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # [NOUVEAU] MAIR-1244 (epic MAIR-1242): a pull request may pin the contract preview of a
+  # producer's pull request (`0.0.0-pr-<n>-<sha7>`) to be developed and tested before the producer
+  # is merged; this check fails while such a pin remains, so it cannot be merged, and names the
+  # `dev` package that replaces it once the producer is merged.
+  contract_pins:
+    name: Contract pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Check the contract pins
+        uses: ./cicd-repo/actions/security/contract-pins
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
   security_audit:
     name: Security Audit (npm audit)
     runs-on: ubuntu-latest
@@ -223,7 +249,8 @@ jobs:
   release-dev:
     if: github.ref == 'refs/heads/main'
     # [CHANGEMENT] MAIR-1009: the checks `build` used to wait for, without `build` itself.
-    needs: [lint, security_audit, security_sast, test]
+    # [CHANGEMENT] MAIR-1244: never release an image built on a contract preview (deleted with its PR).
+    needs: [lint, security_audit, security_sast, test, contract_pins]
     runs-on: ubuntu-latest
     # [CHANGEMENT] MAIR-416: no `environment: Dev`, so no approval gate: every commit on main
     # is released to dev right away. Staging and prod are promote-staging.yml / promote-prod.yml
@@ -284,6 +311,7 @@ jobs:
     needs:
       - dependencies
       - lint
+      - contract_pins
       - security_audit
       - security_sast
       - build
