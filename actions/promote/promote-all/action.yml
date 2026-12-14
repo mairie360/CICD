@@ -1,0 +1,44 @@
+name: "Promote all: one repo"
+description: >-
+  MAIR-1243: dispatches a repo's own promote-staging.yml / promote-prod.yml on a commit and waits
+  for it (its gates and its Staging / Prod approval apply unchanged). Used by each layer job of
+  promote-all.yml; the caller checks this repo out at the workspace root.
+
+inputs:
+  environment:
+    description: "staging | prod"
+    required: true
+  repo:
+    description: "Service repo (promote_all.py REPOS)"
+    required: true
+  sha:
+    description: "Full sha of the commit to promote"
+    required: true
+  app_id:
+    description: "Id of the promotion GitHub App (actions: write on the service repos)"
+    required: true
+  app_private_key:
+    description: "Private key of that app"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Token of the promotion app
+      id: app
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        app-id: ${{ inputs.app_id }}
+        private-key: ${{ inputs.app_private_key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ inputs.repo }}
+        permission-actions: write
+
+    - name: Dispatch the promotion and wait for it
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        REPO: ${{ inputs.repo }}
+        SHA: ${{ inputs.sha }}
+      run: python3 "$GITHUB_ACTION_PATH/promote_all.py" dispatch --env "$ENVIRONMENT" --repo "$REPO" --sha "$SHA"
