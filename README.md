@@ -873,7 +873,7 @@ jobs:
 
 **Mechanical pull requests (MAIR-1248).** A PR whose diff only bumps versions (every changed line
 of `package.json`, `Cargo.toml`, `.cargo/config.toml`, a workflow, a compose file, a Dockerfile or
-`renovate.json` differs from the removed one by versions, commit shas or digests only), refreshes
+`renovate.json`, or Deploiment's `clusters/**/*.yaml` differs from the removed one by versions, commit shas or digests only), refreshes
 lockfiles, or regenerates a front's `contracts/openapi.json` / `contracts/bff.d.ts` with a bumped
 `@<scope>/*-openapi` package passes the checklist without the "Personal data" section, and gets no
 AI review (`tests/gdpr/pr/mechanical.mjs`). The class is decided from the diff, never from a title

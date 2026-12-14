@@ -73,3 +73,12 @@ test("MAIR-1248 the CLI lets a mechanical PR through without the section, never 
   assert.equal(await run("package.json\nsrc/page.tsx\n", bump + diffOf("src/page.tsx", ["a"], ["b"])), 1);
   assert.match(readFileSync(join(dir, "report", "summary.md"), "utf8"), /no "Personal data" section/);
 });
+
+test("MAIR-1248 the Deploiment PR of promote-all (image tags only) is mechanical", () => {
+  const diff = diffOf("clusters/mairie360/instances/staging/values.yaml",
+    ['      image: { repository: ghcr.io/mairie360/auth-api, tag: "staging-027ad7a" }', '    tag: "staging-3ae94f8"'],
+    ['      image: { repository: ghcr.io/mairie360/auth-api, tag: "staging-1b2c3d4" }', '    tag: "staging-5e6f7a8"']);
+  assert.equal(classify({ changedFiles: ["clusters/mairie360/instances/staging/values.yaml"], diff }).mechanical, true);
+  const env = diffOf("clusters/_base/prod.yaml", ['        - { name: RATE_LIMIT, value: "on" }'], ['        - { name: RATE_LIMIT, value: "off" }']);
+  assert.equal(classify({ changedFiles: ["clusters/_base/prod.yaml"], diff: env }).mechanical, false);
+});

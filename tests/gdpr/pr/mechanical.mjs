@@ -8,7 +8,7 @@
 //   is mechanical when the same PR bumps a `@<scope>/*-openapi` dependency; elsewhere (a BFF, whose
 //   contracts/openapi.json is its hand-edited source) it is not;
 // - a manifest (package.json, Cargo.toml, .cargo/config.toml, the workflows, compose files,
-//   Dockerfiles, renovate.json) is mechanical when its diff only replaces versions: every removed line
+//   Dockerfiles, renovate.json, Deploiment's clusters/**/*.yaml) is mechanical when its diff only replaces versions: every removed line
 //   has an added twin that differs only by version numbers, commit shas or image digests.
 //
 // Anything else (source, tests, docs, a new dependency, a new line) makes the PR functional.
@@ -24,6 +24,8 @@ const MANIFEST = [
   /(^|\/)(?:[^/]+\.)?Dockerfile$/,
   /(^|\/)Dockerfile\.[^/]+$/,
   /(^|\/)renovate\.json5?$/,
+  // Deploiment: the image tags of an environment (promote-all.yml of mairie360/CICD, MAIR-1243).
+  /^clusters\/.+\.ya?ml$/,
 ];
 const CONTRACT_BUMP = /^\+\s*"@[\w.-]+\/[\w.-]+-openapi"\s*:/;
 
