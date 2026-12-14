@@ -7,6 +7,15 @@ inputs:
   codecov_token:
     description: "Codecov upload token (the caller passes secrets.CODECOV_TOKEN)"
     required: true
+  # [NOUVEAU] MAIR-1413: one job per crate of the workspace (actions/unit-tests/rust-crates).
+  crate:
+    description: "Workspace member to test and report alone, or `all` (default) for the whole repo"
+    required: false
+    default: "all"
+  save_cache:
+    description: "'true' for the single job that writes the coverage cache (main only)"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -18,10 +27,15 @@ runs:
 
     # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
     # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
+    # [CHANGEMENT] MAIR-1413: one coverage cache for every crate job, `unit_test` (the key this job
+    # already had on main), written by one job only (`save_cache`: the root package's, on main). The
+    # instrumented artifacts (target/llvm-cov-target) are kept apart from the plain `lint` cache:
+    # neither can reuse the other's, and one job saving both would grow the entry for nothing.
     - name: Rust Cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        shared-key: unit_test
+        save-if: ${{ inputs.save_cache == 'true' }}
 
     # [CHANGEMENT] Installation via taiki-e/install-action (plus rapide que `cargo install`),
     # aligné sur back-lib-cicd.yml.
@@ -31,9 +45,26 @@ runs:
     # [CHANGEMENT] Passe par l'alias cargo `cov` défini par le repo consommateur
     # (aligné sur la convention `cargo lint_check`). L'alias doit exécuter les tests,
     # appliquer le seuil de couverture et produire `codecov.json` pour l'upload ci-dessous.
+    # [CHANGEMENT] MAIR-1413: for one crate, `cargo cov --exclude <every other member>`: the
+    # consumer's alias keeps its threshold and its ignore regex (and needs `--workspace`), cargo
+    # llvm-cov drops the excluded packages from the test run and from the report. `all`: unchanged.
+    - name: Select the crate
+      id: crate
+      shell: bash
+      env:
+        CRATE: ${{ inputs.crate }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../rust-crates/list_crates.py" args . "$CRATE" > "$RUNNER_TEMP/cov-args"
+        if [ "$CRATE" = all ]; then echo "flag=" >> "$GITHUB_OUTPUT"; else echo "flag=$CRATE" >> "$GITHUB_OUTPUT"; fi
+
     - name: Run Rust Tests & Check Coverage
       shell: bash
-      run: cargo cov
+      run: |
+        mapfile -t args < "$RUNNER_TEMP/cov-args"
+        echo "cargo cov ${args[*]}"
+        cargo cov "${args[@]}"
+        echo "Sources in codecov.json:"
+        jq -r '.coverage | keys[]' codecov.json | sed 's/^/  /' || true
 
     # [NOUVEAU] Upload de la couverture vers Codecov (copié de back-lib-cicd.yml),
     # uniquement sur main ou sur une PR ciblant main.
@@ -43,6 +74,10 @@ runs:
       with:
         token: ${{ inputs.codecov_token }}
         files: codecov.json
+        # [NOUVEAU] MAIR-1413: one flag per crate (empty for a single-crate repo); Codecov merges the
+        # uploads of the commit.
+        flags: ${{ steps.crate.outputs.flag }}
+        name: ${{ steps.crate.outputs.flag }}
         # [CHANGEMENT] MAIR-467: Codecov only reports coverage, so an outage on its side (expired
         # certificate on 2026-10-05) must not fail the job and block the release.
         fail_ci_if_error: false
