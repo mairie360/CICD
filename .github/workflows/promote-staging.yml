@@ -190,8 +190,10 @@ jobs:
     if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
     needs: resolve
     runs-on: ubuntu-latest
-    # Same bounds as the main pipeline had: 60 min for the BFF stacks, 25 for the others.
-    timeout-minutes: ${{ inputs.stack == 'bffs' && 60 || 25 }}
+    # 60 min for the BFF and API stacks, 25 for the fronts. The single business API
+    # (MAIR-1233) scans one pass per module (server, core, project, calendar, message,
+    # elearning) in a row, about 2-3 min each: 15 min cut it off (MAIR-1391).
+    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
     permissions:
       contents: read
       packages: read
@@ -214,9 +216,9 @@ jobs:
           ref: ${{ inputs.cicd_version }}
           path: cicd-repo
 
+      # No step timeout, like the BFF step: the job timeout bounds the stack.
       - name: Run ZAP Security Scan via Docker Compose (APIs)
         if: inputs.stack == 'apis'
-        timeout-minutes: 15
         uses: ./cicd-repo/actions/security/apis
         with:
           image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
@@ -246,7 +248,9 @@ jobs:
     if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
     needs: resolve
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.stack == 'bffs' && 60 || 25 }}
+    # Same bounds as the ZAP job: the single business API runs one k6 pass per module
+    # (about 4 min each), so the API stacks get the BFFs' 60 min (MAIR-1391).
+    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
     permissions:
       contents: read
       packages: read
@@ -268,9 +272,9 @@ jobs:
           ref: ${{ inputs.cicd_version }}
           path: cicd-repo
 
+      # No step timeout, like the BFF step: the job timeout bounds the stack.
       - name: Run Performance Tests via Docker Compose (APIs)
         if: inputs.stack == 'apis'
-        timeout-minutes: 15
         uses: ./cicd-repo/actions/performance/apis
         with:
           image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}

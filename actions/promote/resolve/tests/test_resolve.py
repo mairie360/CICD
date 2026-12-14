@@ -244,6 +244,24 @@ class PromotionCommitsSkipCiTest(unittest.TestCase):
         self.assertEqual(pushes, ['push --quiet origin "refs/tags/$tag"'])
         self.assertNotIn('git commit', script)
 
+
+class ApiStackTimeoutTest(unittest.TestCase):
+    """MAIR-1391: the ZAP and k6 gates of the API stacks are bounded like the BFFs', not by 15 min."""
+
+    def job(self, text, name):
+        start = text.index('\n  {}:\n'.format(name))
+        following = re.search(r'\n  [a-z_-]+:\n', text[start + 1:])
+        return text[start:start + 1 + following.start()] if following else text[start:]
+
+    def test_api_zap_and_k6_steps_have_no_step_timeout_and_a_60_min_job(self):
+        text = (ROOT / '.github' / 'workflows' / 'promote-staging.yml').read_text()
+        for job_name, action in (('security_tests', 'security/apis'), ('performance_tests', 'performance/apis')):
+            with self.subTest(job=job_name):
+                body = self.job(text, job_name)
+                self.assertTrue("timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}" in body)
+                step = body[body.rindex('- name:', 0, body.index(action)):body.index(action)]
+                self.assertFalse('timeout-minutes' in step, '{} keeps a step timeout'.format(action))
+
 if __name__ == '__main__':
     unittest.main()
 
