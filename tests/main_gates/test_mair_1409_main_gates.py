@@ -1,5 +1,9 @@
 """The gates of a `main` push are opt-in, per module, and only the last push is tested."""
 
+import os
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -78,6 +82,38 @@ class MainGatesTest(unittest.TestCase):
             self.assertNotIn('continue-on-error', job, name)
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step, name)
+
+
+class SupersededPushTest(unittest.TestCase):
+    """An older push must never join the concurrency groups after a newer one."""
+
+    def setUp(self):
+        self.jobs = load('main-gates.yml')['jobs']
+
+    def newest(self, tip, sha):
+        script = self.jobs['latest']['steps'][0]['run']
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = Path(tmp) / 'gh'
+            gh.write_text('#!/bin/sh\necho {}\n'.format(tip))
+            gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+            output = Path(tmp) / 'output'
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'], GITHUB_SHA=sha, BRANCH='main',
+                       GITHUB_REPOSITORY='mairie360/Auth_API', GITHUB_OUTPUT=str(output))
+            subprocess.run(['bash', '-c', script], env=env, check=True, capture_output=True)
+            return output.read_text().strip()
+
+    def test_only_the_tip_of_the_branch_runs_the_gates(self):
+        self.assertEqual(self.newest('abc', 'abc'), 'newest=true')
+        self.assertEqual(self.newest('def', 'abc'), 'newest=false')
+
+    def test_every_gate_waits_for_the_check(self):
+        for name in ('modules', 'integration_tests'):
+            self.assertEqual(self.jobs[name]['needs'], 'latest', name)
+            self.assertIn("needs.latest.outputs.newest == 'true'", self.jobs[name]['if'], name)
+        # ZAP and k6 are skipped with the module listing.
+        for name in ('security_tests', 'performance_tests'):
+            self.assertEqual(self.jobs[name]['needs'], 'modules', name)
+            self.assertNotIn('always()', self.jobs[name]['if'], name)
 
 
 if __name__ == '__main__':

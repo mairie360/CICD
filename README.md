@@ -329,8 +329,8 @@ built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `pr
 ```
 
 The gates do not delay the dev image, but a failed one turns the run red, so `promote-staging`
-refuses the commit. When two merges follow each other, only the last one is tested: the older gates
-end `cancelled`, which keeps that commit promotable (its gates run again at promotion).
+refuses the commit. When two merges follow each other, only the last one is tested: a push that is
+no longer the tip of `main` runs no gate, and running older gates end `cancelled`, which keeps that commit promotable (its gates run again at promotion).
 
 ### Weekly scan of the published images (`weekly-image-scan.yml`)
 

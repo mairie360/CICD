@@ -5,6 +5,9 @@ name: Main gates
 # Same jobs as the gates of promote-staging.yml, against the neighbours' `dev` images instead of their
 # `staging` ones. A failed job turns the main run red, so promote-staging refuses the commit.
 #
+# A push that is no longer the newest one of the branch runs no gate: without this, an older push
+# whose image took longer to build would join the concurrency groups last and cancel the newer one.
+#
 # Each job has its own concurrency group (one per module for the matrices): when two merges follow
 # each other, only the last one is tested. A superseded job ends `cancelled`, not `failure`: the
 # older commit stays promotable, its gates running again at promotion.
@@ -37,11 +40,38 @@ env:
   UPSTREAM_TAG: dev
 
 jobs:
+  latest:
+    name: Check the commit is still the newest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      newest: ${{ steps.check.outputs.newest }}
+    steps:
+      - name: Compare with the tip of the branch
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Main gates::$BRANCH moved to $tip: its run tests it, no gate here"
+          fi
+
   # The ZAP and k6 gates run one job per module of the tested repo, in parallel:
   # `scripts/test-modules.sh zap|k6` lists them; a repo without it keeps one single pass (`all`).
   modules:
     name: List the test modules
-    if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
+    needs: latest
+    if: >-
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -71,7 +101,10 @@ jobs:
     concurrency:
       group: main-gates-${{ github.repository }}-integration
       cancel-in-progress: true
-    if: inputs.stack == 'apis' || inputs.stack == 'bffs'
+    needs: latest
+    if: >-
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs')
     runs-on: ubuntu-latest
     # The BFF stacks pull the database and several API images: 40 min for them, 25 for the APIs.
     timeout-minutes: ${{ inputs.stack == 'bffs' && 40 || 25 }}
