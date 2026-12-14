@@ -14,13 +14,16 @@ runs:
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-    # [CHANGEMENT] MAIR-1413: restores the plain cache `lint` writes and writes none (it was a third
-    # 0.4-1.8 GB entry per lockfile). This job is off the critical path: it runs beside the unit tests.
+    # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
+    # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
+    # [NOUVEAU] MAIR-1413: this job keeps its own `build` cache. Measured on Mairie360_API (PR #87): on
+    # the `lint` cache (clippy's check-mode artifacts, which `cargo run` cannot reuse) the compile took
+    # 6m08s instead of 22s, and the job 6.4 min instead of 1.6, as long as the unit tests.
     - name: Rust Cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
-        shared-key: lint
-        save-if: false
+        shared-key: build
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Generate the OpenAPI spec
       shell: bash

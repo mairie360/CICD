@@ -95,7 +95,7 @@ class WiringTest(unittest.TestCase):
         crate = job(self.workflow, 'unit_test_crate')
         self.assertIn("github.ref == 'refs/heads/main' && matrix.crate == needs.unit_test_crates.outputs.saver", crate)
 
-    def test_two_shared_keys_one_writer_each(self):
+    def test_one_coverage_key_for_every_crate_job_and_plain_keys_kept_apart(self):
         unit = read('actions/unit-tests/apis/action.yml')
         lint = read('actions/lint/apis/action.yml')
         build = read('actions/build/apis/action.yml')
@@ -103,8 +103,9 @@ class WiringTest(unittest.TestCase):
         self.assertIn("save-if: ${{ inputs.save_cache == 'true' }}", unit)
         self.assertIn('shared-key: lint', lint)
         self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", lint)
-        self.assertIn('shared-key: lint', build)
-        self.assertIn('save-if: false', build)
+        # Measured: clippy's artifacts do not serve `cargo run` (22s -> 6m08s), build keeps its own.
+        self.assertIn('shared-key: build', build)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", build)
 
     def test_the_dependencies_job_restores_no_cache_and_compiles_no_tool(self):
         deps = read('actions/dependencies/apis/action.yml')

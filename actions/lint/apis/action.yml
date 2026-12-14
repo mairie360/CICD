@@ -11,8 +11,8 @@ runs:
 
     # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
     # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
-    # [CHANGEMENT] MAIR-1413: `lint` is the plain (non-instrumented) cache of the repo, written by this
-    # job only and restored by `build/apis`. Named after this job, so it is the key main already holds.
+    # [CHANGEMENT] MAIR-1413: explicit key, the one main already holds. Not shared with `build/apis`:
+    # clippy keeps check-mode artifacts that `cargo run` cannot reuse (measured: 22s → 6m08s compile).
     - name: Rust Cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
