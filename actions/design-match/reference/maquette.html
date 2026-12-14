@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maquette – Front unique Mairie360</title>
+<meta name="claude:search" content="Galerie de maquettes du front unique Mairie360. Chaque écran (tableau de bord, projets, calendrier, messagerie, e-learning, administration, paramètres) y est montré en frames de taille fixe, une par état : chargé, chargement, vide, erreur, modale. On choisit un écran à gauche et on lit ses frames à droite, chacune avec son identifiant stable.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: mockup gallery of the single front. Left: screens. Right: one titled, fixed-size frame per screen state.
+   Frames are live iframes of the simulation, replayed into a state by maquette/driver.js. */
+:root{color-scheme:light;--bg:#f1f6f5;--sf:#fff;--bd:#d8dce2;--tx:#383f51;--mu:#5a6072;--ac:#2d786c;--nava:#e3f3f0;--navt:#1f5c52;--err:#a40e26;--errs:#fff0f1;
+  --sans:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-height:56px;padding:8px 20px;background:var(--sf);border-bottom:1px solid var(--bd)}
+.top h1{font-size:1rem;margin:0;font-weight:600}
+.top p{margin:0;color:var(--mu);font-size:.8125rem}
+.grow{flex:1}
+.seg{display:inline-flex;padding:3px;gap:2px;border:1px solid var(--bd);border-radius:999px;background:var(--sf);font-weight:600;font-size:.75rem}
+.seg a,.seg span,.seg button{padding:6px 12px;border-radius:999px;text-decoration:none;border:0;background:none;font:inherit;color:var(--tx);cursor:pointer}
+.seg [aria-current=page],.seg [aria-pressed=true]{background:var(--tx);color:#fff}
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr)}
+.nav{position:sticky;top:57px;align-self:start;height:calc(100vh - 57px);overflow:auto;padding:16px 12px;background:var(--sf);border-right:1px solid var(--bd)}
+.nav h2{margin:0 10px 8px;font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mu)}
+.nav a{display:flex;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:6px;text-decoration:none;font-size:.875rem}
+.nav a:hover{background:var(--bg)}
+.nav a[aria-current=page]{background:var(--nava);color:var(--navt);font-weight:600}
+.nav small{color:var(--mu);font-weight:400}
+.nav .rules{margin:20px 10px 0;padding-top:16px;border-top:1px solid var(--bd);color:var(--mu);font-size:.8125rem}
+.nav .rules ul{margin:6px 0 0;padding-left:16px}
+.gallery{padding:24px 24px 80px;min-width:0}
+.gallery>header h2{margin:0;font-size:1.375rem;letter-spacing:-.01em}
+.gallery>header p{margin:4px 0 0;color:var(--mu)}
+figure{margin:32px 0 0}
+figcaption{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:10px}
+figcaption strong{font-size:1rem}
+figcaption code{font:500 .8125rem var(--mono);color:var(--ac);background:var(--sf);border:1px solid var(--bd);border-radius:6px;padding:1px 6px;user-select:all}
+figcaption .dim{font:.75rem var(--mono);color:var(--mu)}
+figcaption .tag{font-size:.6875rem;font-weight:600;border-radius:4px;padding:1px 6px;background:#e8eaef;color:#344465}
+figcaption .note{flex-basis:100%;margin:0;color:var(--mu);font-size:.875rem;max-width:90ch}
+.scaler{overflow:auto}
+.frame{position:relative;overflow:hidden;background:var(--sf);border-radius:2px;box-shadow:0 0 0 1px var(--bd),0 2px 12px rgb(23 32 51 / 8%)}
+.frame iframe{position:absolute;border:0;display:block;background:var(--bg)}
+.frame[data-state=loading]::after{content:"Mise en état…";position:absolute;inset:0;display:grid;place-items:center;background:rgb(241 246 245 / 85%);color:var(--mu);font-size:.875rem}
+.frame[data-state=error]{box-shadow:0 0 0 2px var(--err)}
+.frame-error{margin:8px 0 0;padding:8px 12px;border-radius:8px;background:var(--errs);color:var(--err);font-size:.8125rem}
+body.solo{background:#fff}
+body.solo .top,body.solo .nav,body.solo figcaption,body.solo .gallery>header{display:none}
+body.solo .layout{display:block}
+body.solo .gallery{padding:0}
+body.solo figure{margin:0}
+body.solo .frame{box-shadow:none;border-radius:0}
+@media (max-width:820px){.layout{grid-template-columns:1fr}.nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--bd)}}
+</style>
+</head>
+<body>
+<div class="top">
+  <div>
+    <h1>Front unique Mairie360 · Maquette</h1>
+    <p>Source de vérité visuelle : une frame de taille fixe par écran et par état.</p>
+  </div>
+  <span class="grow"></span>
+  <div class="seg" role="group" aria-label="Échelle des frames">
+    <button type="button" id="fit" aria-pressed="true">Ajuster</button>
+    <button type="button" id="real" aria-pressed="false">Taille réelle</button>
+  </div>
+  <nav class="seg" aria-label="Mode de l’artefact">
+    <a id="to-sim" href="index.html">Simulation</a><span aria-current="page">Maquette</span>
+  </nav>
+</div>
+<div class="layout">
+  <nav class="nav" aria-label="Écrans">
+    <h2>Écrans</h2>
+    <div id="screens"></div>
+    <div class="rules">
+      <strong>Règles des frames</strong>
+      <ul>
+        <li>Viewport fixe de <span id="rule-w"></span> px de large.</li>
+        <li>Identifiant stable <code>écran/vue/état/thème</code>, porté par <code>data-frame</code>.</li>
+        <li>Frames « contenu seul » : recadrées sur la zone de contenu. Le cadre (navigation, barre du haut) n’est gardé que sur la première frame, les parcours du cadre et les overlays.</li>
+        <li>Horloge figée, animations coupées, commandes de simulation masquées.</li>
+        <li>Une seule utilisatrice fictive : Claire Martin.</li>
+      </ul>
+    </div>
+  </nav>
+  <main class="gallery" id="gallery"></main>
+</div>
+<script src="maquette/frames.js"></script>
+<script>
+(function () {
+  'use strict';
+  var M = window.M360_MAQUETTE, gallery = document.getElementById('gallery'), fit = true;
+  document.getElementById('rule-w').textContent = M.width;
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function screenOf(f) { return M.screens.filter(function (s) { return s.key === f.id.split('/')[0]; })[0]; }
+  function route() {
+    var h = decodeURIComponent(location.hash.slice(1));
+    if (h.indexOf('frame=') === 0) return { solo: h.slice(6) };
+    return { screen: M.screens.some(function (s) { return s.key === h; }) ? h : M.screens[0].key };
+  }
+  function figure(f) {
+    var s = screenOf(f);
+    return '<figure>' +
+      '<figcaption><strong>' + esc(f.title) + '</strong><code>' + esc(f.id) + '</code>' +
+      '<span class="tag">' + (f.shell ? 'avec cadre' : 'contenu seul') + '</span><span class="dim" data-dim></span>' +
+      (f.note ? '<p class="note">' + esc(f.note) + '</p>' : '') + '</figcaption>' +
+      '<div class="scaler"><div class="frame" data-frame="' + esc(f.id) + '" data-state="loading" style="width:' + M.width + 'px;height:' + M.height + 'px">' +
+      '<iframe title="' + esc(f.title) + '" name="m360-frame:' + esc(f.id) + '" src="' + esc(s.file) + '" width="' + M.width + '" height="' + M.height + '" style="left:0;top:0" tabindex="-1"></iframe>' +
+      '</div></div></figure>';
+  }
+  function render() {
+    var r = route(), list;
+    document.body.classList.toggle('solo', !!r.solo);
+    if (r.solo) {
+      list = M.frames.filter(function (f) { return f.id === r.solo; });
+      gallery.innerHTML = list.length ? list.map(figure).join('') : '<p class="frame-error" data-frame-missing>Frame inconnue : ' + esc(r.solo) + '</p>';
+    } else {
+      var s = M.screens.filter(function (x) { return x.key === r.screen; })[0];
+      list = M.frames.filter(function (f) { return screenOf(f) === s; });
+      document.getElementById('to-sim').href = s.file;
+      gallery.innerHTML = '<header><h2>' + esc(s.title) + '</h2><p>' + list.length + ' frames · route du front <code>' + esc(s.route) + '</code></p></header>' + list.map(figure).join('');
+      document.getElementById('screens').innerHTML = M.screens.map(function (x) {
+        var n = M.frames.filter(function (f) { return screenOf(f) === x; }).length;
+        return '<a href="#' + x.key + '"' + (x === s ? ' aria-current="page"' : '') + '>' + esc(x.title) + '<small>' + n + '</small></a>';
+      }).join('');
+    }
+    scale();
+  }
+  function scale() {
+    [].forEach.call(document.querySelectorAll('.scaler'), function (sc) {
+      var fr = sc.firstElementChild, solo = document.body.classList.contains('solo');
+      var z = (!fit || solo) ? 1 : Math.min(1, sc.clientWidth / parseFloat(fr.style.width));
+      fr.style.zoom = z;
+    });
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || !d.m360Frame) return;
+    var fr = [].filter.call(document.querySelectorAll('.frame'), function (x) { return x.getAttribute('data-frame') === d.m360Frame; })[0];
+    if (!fr) return;
+    var ifr = fr.querySelector('iframe');
+    if (d.state === 'resize') { ifr.style.height = d.height + 'px'; ifr.height = d.height; fr.style.height = d.height + 'px'; return; }
+    ifr.style.height = d.viewport.h + 'px'; ifr.height = d.viewport.h;
+    ifr.style.left = -d.clip.x + 'px'; ifr.style.top = -d.clip.y + 'px';
+    fr.style.width = d.clip.w + 'px'; fr.style.height = d.clip.h + 'px';
+    /* Read by the visual check: viewport to give the front, and the region to compare inside it. */
+    fr.setAttribute('data-viewport', d.viewport.w + 'x' + d.viewport.h);
+    fr.setAttribute('data-clip', [d.clip.x, d.clip.y, d.clip.w, d.clip.h].join(','));
+    fr.setAttribute('data-width', d.clip.w); fr.setAttribute('data-height', d.clip.h);
+    var fig = fr.closest('figure'), dim = fig.querySelector('[data-dim]');
+    if (dim) dim.textContent = d.clip.w + ' × ' + d.clip.h;
+    var old = fig.querySelector('.frame-error'); if (old) old.remove();
+    if (d.state === 'error') { var p = document.createElement('p'); p.className = 'frame-error'; p.textContent = 'Mise en état incomplète — ' + d.errors.join(' | '); fig.appendChild(p); }
+    fr.setAttribute('data-state', d.state);
+    scale();
+  });
+  document.getElementById('fit').onclick = function () { fit = true; this.setAttribute('aria-pressed', 'true'); document.getElementById('real').setAttribute('aria-pressed', 'false'); scale(); };
+  document.getElementById('real').onclick = function () { fit = false; this.setAttribute('aria-pressed', 'true'); document.getElementById('fit').setAttribute('aria-pressed', 'false'); scale(); };
+  window.addEventListener('hashchange', render);
+  window.addEventListener('resize', scale);
+  render();
+})();
+</script>
+</body>
+</html>

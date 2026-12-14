@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Accueil</title>
+<style>
+body{margin:0;font:16px/1.5 sans-serif;color:#383f51;background:#f1f6f5}
+main{padding:24px}
+h1{font-size:26px;font-weight:650;margin:0 0 16px}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px}
+.pill{display:inline-block;font-size:14px;font-weight:500;padding:2px 8px;border-radius:999px;background:#eef8f6;color:#2d786c}
+.sim{position:fixed;right:0;bottom:0}
+</style></head>
+<body>
+<script src="maquette/frames.js"></script><script src="maquette/driver.js"></script>
+<main>
+  <h1>Projets</h1>
+  <div id="list">
+    <div class="card"><strong>Rénovation de la mairie</strong> <span class="pill">En cours</span></div>
+    <div class="card"><strong>Parc des Tilleuls</strong> <span class="pill">À faire</span></div>
+  </div>
+</main>
+<div class="sim"><button data-v="error" onclick="document.getElementById('list').innerHTML='<p role=alert>Service indisponible</p>'">Erreur</button></div>
+</body></html>

@@ -27,6 +27,27 @@ on:
         type: string
         default: "claude-sonnet-5-5"
         description: "Claude model of the RGAA AI pre-audit (MAIR-320); the pre-audit only runs when the ANTHROPIC_REVIEW_API_KEY secret is set"
+      # [NOUVEAU] MAIR-1390: the front mounted with the lib of the run, compared with its artifact.
+      design_match_front:
+        required: false
+        type: string
+        default: ""
+        description: "Front repository (owner/name) mounted with the lib of the run and compared with its artifact; empty: no comparison"
+      design_match_front_ref:
+        required: false
+        type: string
+        default: "main"
+        description: "Ref of the front repository"
+      design_match_plan:
+        required: false
+        type: string
+        default: "design-match/design-match.json"
+        description: "Plan of the design match in the front repository"
+      design_match_mode:
+        required: false
+        type: string
+        default: "informative"
+        description: "`informative` (never fails) or `blocking`"
     secrets:
       CODECOV_TOKEN:
         required: true
@@ -375,6 +396,76 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm publish --access public
 
+      # [NOUVEAU] MAIR-1387: the built sheet, attached to the release, is the file the artifacts load (or
+      # copy as is) at a pinned version instead of rewriting the components' style.
+      - name: Attach the stylesheet to the release
+        if: steps.set_tag.outputs.new_release_published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.set_tag.outputs.new_release_version }}
+        run: gh release upload "v${VERSION}" dist/styles.css --clobber
+
+  # [NOUVEAU] MAIR-1390 / MAIR-1387: the lib of the run, packed, mounted in a front (the front's pinned
+  # version replaced) and compared with the front's artifact; first, the published sheet alone renders the
+  # components as its computed style cases say (scripts/check-standalone-stylesheet.mjs, when the lib has it).
+  design_match:
+    name: Design match (front with this lib)
+    if: inputs.design_match_front != ''
+    needs: dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: lib
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions/design-match
+
+      - name: Checkout the front
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.design_match_front }}
+          ref: ${{ inputs.design_match_front_ref }}
+          path: front
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: lib/package-lock.json
+
+      - name: Build and pack the lib
+        working-directory: lib
+        run: |
+          npm ci
+          npm run build
+          npm pack --pack-destination "$RUNNER_TEMP"
+          echo "LIB_TARBALL=$(ls "$RUNNER_TEMP"/mairie360-lib-components-*.tgz)" >> "$GITHUB_ENV"
+
+      - name: Check the published stylesheet alone
+        working-directory: lib
+        run: |
+          if [ ! -f scripts/check-standalone-stylesheet.mjs ]; then echo "No standalone stylesheet check in this lib version."; exit 0; fi
+          image=$(cat "$GITHUB_WORKSPACE/cicd-repo/actions/design-match/runner-image")
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/lib" -w /lib -e HOME=/tmp "$image" \
+            sh -c 'CHROMIUM_PATH=$(ls -d /ms-playwright/chromium-*/chrome-linux*/chrome | head -n 1) node scripts/check-standalone-stylesheet.mjs --require-browser --out /tmp/standalone'
+
+      - name: Compare the front with its artifact
+        uses: ./cicd-repo/actions/design-match
+        with:
+          working_directory: front
+          plan: ${{ inputs.design_match_plan }}
+          mode: ${{ inputs.design_match_mode }}
+          lib_tarball: ${{ env.LIB_TARBALL }}
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
@@ -388,6 +479,7 @@ jobs:
       - accessibility_tests
       - storybook
       - package
+      - design_match
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools

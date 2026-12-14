@@ -205,6 +205,36 @@ jobs:
           docker run --rm -v "$PWD:/engine:ro" -e GDPR_E2E=1 "$(cat privacy/runner-image)" sh -c \
             'mkdir /tmp/engine && tar -C /engine --exclude=./node_modules -cf - . | tar -C /tmp/engine -xf - && cd /tmp/engine && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --no-audit --no-fund --loglevel=error && node --test privacy/*.test.mjs'
 
+  # [NOUVEAU] MAIR-1390: the design match engine (contract, comparison, report), then a whole run against a
+  # test artifact and a test front, twice (same result), inside its pinned Playwright image.
+  design-match:
+    name: Design match engine tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: actions/design-match
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+      - name: Test
+        run: npm test
+
+      - name: Run the end-to-end test in the runner image
+        run: |
+          docker run --rm -v "$PWD:/engine:ro" -e DESIGN_MATCH_E2E=1 "$(cat runner-image)" sh -c \
+            'mkdir /tmp/engine && tar -C /engine --exclude=./node_modules -cf - . | tar -C /tmp/engine -xf - && cd /tmp/engine && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --no-audit --no-fund --loglevel=error && node --test tests/run.e2e.test.mjs'
+
   # [NOUVEAU] MAIR-291: the GDPR Semgrep rules against their annotated test files.
   semgrep-rules:
     name: GDPR Semgrep rules tests

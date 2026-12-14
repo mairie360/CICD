@@ -1153,6 +1153,16 @@ Error: openapi coverage: 1 problem(s) between the spec and load-test.js:
 k6 (threshold, exit code 99): `operations_uncovered ✗ 'count==0' count=40`, with the `op`
 tag of the offending operation in the metric breakdown.
 
+## Design match: a front against its artifact (`actions/design-match`, MAIR-1390)
+
+The `design_match` job compares the front of the run with the mockup frames of its artifact (pixel gap and
+computed style of the texts, per frame) and writes the result in the job summary, with the images as the
+`design-match` artifact. A front turns it on with `design_match_plan: design-match/design-match.json`
+(`frontend-cicd.yml`), the lib with `design_match_front: <owner>/<front>` (`front-libs-cicd.yml`: the lib of the
+run mounted in the front). `design_match_mode` is `informative` (never fails) until MAIR-1376 aligns the
+fronts, then `blocking`. The front holds a copy of its artifact's files and the plan (simulated server,
+scenario per frame); contract and plan format: [`actions/design-match/README.md`](actions/design-match/README.md).
+
 ## RGAA scope (`rgaa.yaml`, MAIR-316)
 
 Each front, and `lib-components`, declares its RGAA 4.1.2 scope in a `rgaa.yaml` at the root of
