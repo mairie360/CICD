@@ -62,7 +62,7 @@ repository must be allowed to read the front's private packages (package setting
   },
   "baseUrl": "http://127.0.0.1:5000",
   "scenarioUrl": "http://127.0.0.1:4010/__design-match/scenario",
-  "cookies": [{ "name": "accessToken", "value": "${DESIGN_MATCH_TOKEN}" }],
+  "cookiesUrl": "http://127.0.0.1:4010/__design-match/cookies",
   "busy": "[aria-busy=\"true\"], .mairie-skeleton",
   "hide": [],
   "frames": {
@@ -82,7 +82,10 @@ repository must be allowed to read the front's private packages (package setting
   `loaded`, `blur`), `content` (region of a content-only frame, default the screen's `content`), `hold`
   (loading state: do not wait for the busy regions), or `skip` with the reason the front cannot show it.
   A frame of the artifact absent from the plan is listed as « absente du plan ».
-- `${NAME}` in a cookie value or `scenarioUrl` is read from the environment (no token in the file).
+- `cookies` (`[{ "name", "value", "path"? }]`) are set before each frame; `cookiesUrl` adds the cookies the
+  simulated server answers at that URL (same shape), read once before the first frame: a session token the
+  front's guard reads (a JWT with its expiry) is minted at run time, never written in the repository.
+- `${NAME}` in a cookie value, `scenarioUrl` or `cookiesUrl` is read from the environment of the engine.
 
 ## Contract of an artifact (schema 1)
 

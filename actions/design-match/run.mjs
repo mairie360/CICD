@@ -52,6 +52,21 @@ export function serveFolder(folder) {
 
 const slug = id => id.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w-]+/g, '_');
 
+/**
+ * Session cookies minted by the simulated server at start (`plan.cookiesUrl`): a front whose guard reads the
+ * token's expiry needs a JWT, which is never written in the front's repository.
+ */
+async function fetchCookies(url) {
+  let response;
+  try { response = await fetch(url); } catch (error) { throw new Error(`cookiesUrl ${url} does not answer (${error.message})`); }
+  if (!response.ok) throw new Error(`cookiesUrl ${url} answered ${response.status}`);
+  const cookies = await response.json().catch(() => null);
+  if (!Array.isArray(cookies) || cookies.some(cookie => typeof cookie?.name !== 'string' || typeof cookie?.value !== 'string')) {
+    throw new Error(`cookiesUrl ${url} must answer a list of { name, value }`);
+  }
+  return cookies.map(({ name, value, path }) => ({ name, value, path }));
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let options; let plan; let contract;
   try {
@@ -66,6 +81,12 @@ export async function main(argv = process.argv.slice(2)) {
   } catch (error) {
     if (error instanceof ContractError || error.code === 'ENOENT') { console.error(`design-match: ${error.message}`); return 2; }
     throw error;
+  }
+  try {
+    if (plan.cookiesUrl) plan.cookies = [...plan.cookies, ...await fetchCookies(plan.cookiesUrl)];
+  } catch (error) {
+    console.error(`design-match: ${error.message}`);
+    return 2;
   }
   const out = resolve(options.out);
   mkdirSync(out, { recursive: true });

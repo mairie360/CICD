@@ -40,10 +40,12 @@ test('reads a plan and expands the environment in its cookies', () => {
   const plan = readPlan(JSON.stringify({
     artifact: 'design/maquette', baseUrl: 'http://127.0.0.1:5000/', scenarioUrl: 'http://127.0.0.1:4010/__design-match/scenario',
     cookies: [{ name: 'accessToken', value: '${TOKEN}' }],
+    cookiesUrl: 'http://127.0.0.1:${MOCK_PORT}/__design-match/cookies',
     frames: { 'projets/liste/chargé/clair': {}, 'projets/liste/vide/clair': { skip: 'Pas servi par le BFF' } },
-  }), { TOKEN: 'jwt' });
+  }), { TOKEN: 'jwt', MOCK_PORT: '4010' });
   assert.equal(plan.baseUrl, 'http://127.0.0.1:5000');
   assert.deepEqual(plan.cookies, [{ name: 'accessToken', value: 'jwt' }]);
+  assert.equal(plan.cookiesUrl, 'http://127.0.0.1:4010/__design-match/cookies');
   assert.equal(plan.timezone, 'Europe/Paris');
 });
 
@@ -52,5 +54,6 @@ test('refuses an invalid plan', () => {
   assert.throws(() => readPlan({ baseUrl: 'x', frames: {} }), /artifact/);
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', frames: { nope: {} } }), /not a frame id/);
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', frames: { 'a/b/c/d': { skip: '' } } }), /say why/);
+  assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', cookiesUrl: 3, frames: {} }), /cookiesUrl/);
   assert.throws(() => expandEnv('${MISSING_VAR_X}', {}), /MISSING_VAR_X/);
 });

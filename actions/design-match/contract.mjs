@@ -68,7 +68,7 @@ export const expandEnv = (value, env = process.env) => (typeof value === 'string
   : value);
 
 /**
- * Reads the plan: { schema, artifact, baseUrl, scenarioUrl?, cookies?, timezone?, busy?, frames: {
+ * Reads the plan: { schema, artifact, baseUrl, scenarioUrl?, cookies?, cookiesUrl?, timezone?, busy?, frames: {
  * "<id>": { route?, scenario?, steps?, content?, skip? } } }. A frame of the artifact absent from the plan is
  * reported as not mapped; `skip` says why the front cannot reach it (reported, never compared).
  */
@@ -80,6 +80,7 @@ export function readPlan(json, env = process.env) {
   if (!isText(plan.artifact)) fail('plan.artifact must name the folder of the artifact copy');
   if (!isText(plan.baseUrl)) fail('plan.baseUrl must give the URL of the front under test');
   if (!plan.frames || typeof plan.frames !== 'object') fail('plan.frames must map frame ids to states');
+  if (plan.cookiesUrl !== undefined && !isText(plan.cookiesUrl)) fail('plan.cookiesUrl must be the URL of the session cookies');
   for (const [id, entry] of Object.entries(plan.frames)) {
     if (!FRAME_ID.test(id)) fail(`plan: ${id} is not a frame id`);
     if (entry.skip !== undefined && !isText(entry.skip)) fail(`plan: ${id}.skip must say why`);
@@ -91,6 +92,7 @@ export function readPlan(json, env = process.env) {
     baseUrl: plan.baseUrl.replace(/\/$/, ''),
     scenarioUrl: plan.scenarioUrl ? expandEnv(plan.scenarioUrl, env) : null,
     cookies: (plan.cookies ?? []).map(cookie => ({ ...cookie, value: expandEnv(cookie.value, env) })),
+    cookiesUrl: plan.cookiesUrl ? expandEnv(plan.cookiesUrl, env) : null,
     timezone: plan.timezone ?? 'Europe/Paris',
     locale: plan.locale ?? 'fr-FR',
     busy: plan.busy ?? '[aria-busy="true"], .mairie-skeleton',

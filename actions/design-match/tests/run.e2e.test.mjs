@@ -16,6 +16,7 @@ async function runTwice(frontUrl) {
   cpSync(fileURLToPath(new URL('./fixtures/artifact', import.meta.url)), join(work, 'artifact'), { recursive: true });
   writeFileSync(join(work, 'design-match.json'), JSON.stringify({
     artifact: 'artifact', baseUrl: frontUrl, scenarioUrl: `${frontUrl}/__design-match/scenario`,
+    cookiesUrl: `${frontUrl}/__design-match/cookies`,
     frames: { 'accueil/liste/chargé/clair': {}, 'accueil/liste/erreur/clair': { scenario: 'error' }, 'accueil/liste/cassée/clair': {} },
   }));
   const results = [];
