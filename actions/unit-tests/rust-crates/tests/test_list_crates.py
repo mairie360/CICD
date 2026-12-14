@@ -52,6 +52,11 @@ class ListCratesTest(unittest.TestCase):
         self.assertEqual(list_crates.cov_args('.', 'core_api', WORKSPACE),
                          ['--exclude', 'calendar_api', '--exclude', 'mairie360_api'])
 
+    def test_a_workspace_member_named_all_is_refused(self):
+        run = fake_metadata('/w', [('all', 'Cargo.toml'), ('other', 'crates/other/Cargo.toml')])
+        with self.assertRaises(SystemExit):
+            list_crates.crates('.', run)
+
     def test_an_unknown_crate_fails_the_job(self):
         with self.assertRaises(SystemExit):
             list_crates.cov_args('.', 'nope', WORKSPACE)

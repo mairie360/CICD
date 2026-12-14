@@ -44,6 +44,10 @@ def crates(repo_dir, run=subprocess.run):
     names, root = members(repo_dir, run)
     if len(names) == 1:
         return [ALL], ALL
+    if ALL in names:
+        # `all` is the whole-repo entry (no --exclude, no Codecov flag): a member of that name would
+        # run the whole workspace under an empty flag.
+        raise SystemExit('a workspace member is named {!r}, the reserved whole-repo entry: rename it'.format(ALL))
     return names, root or names[0]
 
 
