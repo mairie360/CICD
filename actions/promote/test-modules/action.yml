@@ -2,8 +2,8 @@ name: "List the ZAP and k6 modules"
 description: >-
   MAIR-1406: lists the modules the ZAP and k6 gates of a promotion run as a matrix, one job per
   module. Runs `scripts/test-modules.sh zap|k6` of the promoted repo (checked out by the caller)
-  when it exists, one module per line; without it each gate keeps one single pass (`["all"]`, no
-  TEST_MODULES). An empty list skips the gate.
+  when it exists, one module per line; without it each gate keeps one single pass (`["all"]`, TEST_MODULES
+  empty). An empty list skips the gate.
 
 outputs:
   zap:

@@ -280,7 +280,8 @@ runner: bash, git, node, python3, no Docker, no `node_modules`), and `security_t
 `performance_tests` become a matrix over that list (`fail-fast: false`, job `… (<module>)`) with
 `TEST_MODULES=<module>` in the job env: the repo's `security_test.sh` / `performance_test.sh` run
 that module only, and with `TEST_MODULES` unset they still run every module in a row, as they do
-locally. Without the script the gate keeps one job (`all`, no `TEST_MODULES`); an empty list skips
+locally. Without the script the gate keeps one job (`all`, `TEST_MODULES` empty: a consumer script must
+treat empty and unset alike); an empty list skips
 the gate. Each module starts its own stack, so its pass must stay self-contained (its own seed, the
 coverage gate on the operations it owns).
 

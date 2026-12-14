@@ -2,7 +2,8 @@
 """List the ZAP and k6 modules of the promoted repo (MAIR-1406).
 
 A repo opts in with an executable `scripts/test-modules.sh <zap|k6>` that prints one module per line.
-Without it the gate keeps one single pass: ["all"], for which the workflow sets no TEST_MODULES.
+Without it the gate keeps one single pass: ["all"], for which the workflow sets TEST_MODULES
+empty (a consumer script treats empty and unset alike).
 An empty list means nothing to test for that kind: the gate is skipped.
 """
 import json
