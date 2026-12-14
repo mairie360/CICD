@@ -119,6 +119,15 @@ class VerifyPinsTest(ScratchRepo):
         package['dependencies']['@mairie360/core-api-openapi'] = '0.0.0-dev-0000000'
         result = self.run_script(self.commit(package=package))
         self.assertIn('@mairie360/core-api-openapi@0.0.0-dev-0000000 (package.json dependencies): not published', result.stdout)
+        # MAIR-1270: the semver prerelease contracts of the new CICD major.
+        with self.known.open('a') as known:
+            known.write('@mairie360/core-api-openapi@2.4.0-dev.12\n@mairie360/core-api-openapi@2.4.0-rc.12\n')
+        for version in ('2.4.0-dev.12', '2.4.0-rc.12'):
+            package['dependencies']['@mairie360/core-api-openapi'] = version
+            self.assertEqual(self.run_script(self.commit(package=package)).returncode, 0, version)
+        package['dependencies']['@mairie360/core-api-openapi'] = '2.4.0-beta.1'
+        result = self.run_script(self.commit(package=package))
+        self.assertIn('not an exact published version', result.stdout)
         package['dependencies']['@mairie360/core-api-openapi'] = '^2.3.0'
         result = self.run_script(self.commit(package=package))
         self.assertEqual(result.returncode, 1)
@@ -216,6 +225,7 @@ class ProdEquivalentPinsTest(ScratchRepo):
             'ghcr.io/mairie360/database:latest sha256:aaa', 'ghcr.io/mairie360/database:dev-c5b8e22 sha256:aaa',
             'ghcr.io/mairie360/database:dev-0000000 sha256:old', 'ghcr.io/mairie360/database:3.4.0 sha256:aaa',
             'ghcr.io/mairie360/core-api:2.3.0 sha256:ccc', 'ghcr.io/mairie360/core-api:latest sha256:ccc',
+            'ghcr.io/mairie360/database:3.5.0-rc.8 sha256:aaa', 'ghcr.io/mairie360/database:3.5.0-dev.9 sha256:new',
         ]) + '\n')
         self.env.update(DIGESTS=str(self.digests))
 
@@ -230,6 +240,16 @@ class ProdEquivalentPinsTest(ScratchRepo):
         result = self.run_script(sha)
         self.assertEqual(result.returncode, 1)
         self.assertIn('ghcr.io/mairie360/database:dev-0000000 (docker-compose-integration.yml:5): not the current prod image', result.stdout)
+
+    def test_semver_prerelease_tags_follow_the_same_rule(self):
+        # MAIR-1270: X.Y.Z-rc.N with the prod digest goes, a newer X.Y.Z-dev.N does not.
+        sha = self.commit(compose=COMPOSE.replace('database:3.4.0', 'database:3.5.0-rc.8'))
+        result = self.run_script(sha)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sha = self.commit(compose=COMPOSE.replace('database:3.4.0', 'database:3.5.0-dev.9'))
+        result = self.run_script(sha)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('database:3.5.0-dev.9 (docker-compose-integration.yml:5): not the current prod image', result.stdout)
 
     def test_moving_and_non_build_tags_stay_refused(self):
         for tag in ('latest', 'dev', 'staging'):

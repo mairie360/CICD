@@ -112,10 +112,45 @@ jobs:
   # like the other stacks (the `database` image plus `liquibase-migrations` as secondary image):
   # SBOM/provenance, Trivy scan and cosign signature at dev, promotion by digest of the same
   # commit afterwards. The mobile tags become `dev` / `staging` (formerly `dev-latest` /
-  # `staging-latest`); the `dev-<sha>` / `staging-<sha>` / `<version>` / `latest` tags are kept.
+  # `staging-latest`); MAIR-1270: both images carry `X.Y.Z-dev.N`, `X.Y.Z-rc.N`, `X.Y.Z` / `latest`.
+  # [NOUVEAU] MAIR-1270: the version of the dev image and contract, `X.Y.Z-dev.N`: the version
+  # semantic-release computes for the commit from the last `v*` tag (a patch when nothing calls for a
+  # release), N the first-parent commits of main since that tag. Computed once here, then carried by
+  # the tags up to prod (`X.Y.Z-rc.N`, `X.Y.Z`). Its own job: semantic-release checks that it could
+  # push (`contents: write`), which release-dev (it builds the repo's code) must not hold.
+  dev_version:
+    name: Dev version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.dev_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Compute the dev version
+        id: next
+        uses: ./cicd-repo/actions/promote/next-version
+        with:
+          sha: ${{ github.sha }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
   release-dev:
     name: Release to Dev
-    needs: [tests, security_sast]
+    needs: [dev_version, tests, security_sast]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # [CHANGEMENT] MAIR-416: no `environment: Dev`, so no approval gate: every commit on main
@@ -126,6 +161,7 @@ jobs:
       packages: write
       id-token: write  # cosign keyless signature
     outputs:
+      version: ${{ steps.release.outputs.version }}
       digest: ${{ steps.release.outputs.digest }}
       extra_digest: ${{ steps.release.outputs.extra_digest }}
     steps:
@@ -145,6 +181,7 @@ jobs:
         uses: ./cicd-repo/actions/release/docker-release
         with:
           stage: dev
+          version: ${{ needs.dev_version.outputs.version }}
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           extra_package_name: liquibase-migrations
@@ -198,6 +235,7 @@ jobs:
     needs:
       - tests
       - security_sast
+      - dev_version
       - release-dev
       - performance_tests
     runs-on: ubuntu-latest

@@ -1,7 +1,7 @@
 """Republish an OpenAPI contract package under the version of a promotion (MAIR-999).
 
-The package of a commit is generated once, by `release-dev` (`0.0.0-dev-<sha7>` for the APIs,
-`0.0.0-dev.<sha40>` for the BFFs). promote-staging and promote-prod used to regenerate it (`cargo
+The package of a commit is generated once, by `release-dev` (`X.Y.Z-dev.N` since MAIR-1270, then
+`X.Y.Z-rc.N` on staging and `X.Y.Z` in prod). promote-staging and promote-prod used to regenerate it (`cargo
 open_api` compiles the whole API, orval runs again) only to publish the same files under another
 version. This script downloads the package of the source version, changes `version` in its
 `package.json` and publishes it under the target version and dist-tag: the contents cannot differ

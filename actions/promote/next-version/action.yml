@@ -1,7 +1,8 @@
 name: "Next version of a commit"
 description: >-
   semantic-release dry run on a given commit of main, which may be behind main's tip (MAIR-494):
-  computes the version promote-prod tags on that commit and its release notes, without tagging.
+  computes the version promote-prod tags on that commit and its release notes, without tagging,
+  and the dev version `X.Y.Z-dev.N` release-dev publishes for it (MAIR-1270).
   The caller checks out the repo with `fetch-depth: 0` (tags included).
 
 # semantic-release only releases the tip of its branch, and refuses a local branch behind its
@@ -33,6 +34,18 @@ outputs:
   last_release_git_tag:
     description: "Tag of the previous release (e.g. v1.1.0), empty without one"
     value: ${{ steps.semantic.outputs.last_release_git_tag }}
+  # [NOUVEAU] MAIR-1270: the prerelease version of the commit, from dev to staging.
+  target_version:
+    description: >-
+      Version the commit heads for: new_release_version, else the next patch of the last release
+      (only commits that do not trigger a release), else 1.0.0
+    value: ${{ steps.prerelease.outputs.target_version }}
+  count:
+    description: "First-parent commits of main since the last release tag (N of `-dev.N` / `-rc.N`)"
+    value: ${{ steps.prerelease.outputs.count }}
+  dev_version:
+    description: "Dev version of the commit, `<target_version>-dev.<count>` (release-dev's image and contract)"
+    value: ${{ steps.prerelease.outputs.dev_version }}
 
 runs:
   using: "composite"
@@ -87,6 +100,18 @@ runs:
           echo "::error::next-version: semantic-release saw no previous release of a tagged commit (did it read the mirror?)"
           exit 1
         fi
+
+    # [NOUVEAU] MAIR-1270: X.Y.Z-dev.N, computed once by release-dev and carried by the tags up to prod.
+    - name: Prerelease version
+      id: prerelease
+      shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+        PUBLISHED: ${{ steps.semantic.outputs.new_release_published }}
+        NEXT_VERSION: ${{ steps.semantic.outputs.new_release_version }}
+        LAST_TAG: ${{ steps.semantic.outputs.last_release_git_tag }}
+        SCRIPT: ${{ github.action_path }}/prerelease_version.py
+      run: python3 -I "$SCRIPT"
 
     - name: Drop the mirror
       if: always()

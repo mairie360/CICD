@@ -3,10 +3,11 @@ name: Promote to Staging
 # MAIR-494: the staging promotion is a manual run of each service repo (its
 # `.github/workflows/promote-staging.yml`, `workflow_dispatch` on main), no longer a job of the
 # main pipeline, which now stops at release-dev. No rebuild: the image released on dev by the main
-# pipeline is tested, then the same digest is tagged `staging-<sha>` / `staging`.
+# pipeline is tested, then the same digest is tagged `X.Y.Z-rc.N` / `staging` (MAIR-1270: the
+# `X.Y.Z-dev.N` of the commit, same X.Y.Z and N).
 #
-#   resolve   the commit (input, else main's newest) must have `dev-<sha>` and a green main run
-#   gates     staging gates on `<image>:dev-<sha>`: integration (APIs, BFFs), ZAP and k6 (APIs, BFFs, fronts),
+#   resolve   the commit (input, else main's newest) must have its `X.Y.Z-dev.N` image and a green main run
+#   gates     staging gates on `<image>@<dev digest>`: integration (APIs, BFFs), ZAP and k6 (APIs, BFFs, fronts),
 #             ZAP and k6 one job per module of `scripts/test-modules.sh` (MAIR-1406)
 #   dry_run   (MAIR-1007) the gates run, `promote` is skipped: nothing is tagged or published
 #   promote   environment Staging: retag by digest + OpenAPI staging package (the dev package
@@ -69,8 +70,11 @@ on:
         description: "Promoted commit"
         value: ${{ jobs.resolve.outputs.sha }}
       digest:
-        description: "Digest tagged staging-<sha>"
+        description: "Digest tagged X.Y.Z-rc.N"
         value: ${{ jobs.promote.outputs.digest }}
+      version:
+        description: "Staging version of the commit, X.Y.Z-rc.N (MAIR-1270)"
+        value: ${{ jobs.resolve.outputs.rc_version }}
 
 permissions:
   contents: read
@@ -93,8 +97,10 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
-      sha_tag: ${{ steps.resolve.outputs.sha_tag }}
       image: ${{ steps.resolve.outputs.image }}
+      source_version: ${{ steps.resolve.outputs.source_version }}
+      dev_version: ${{ steps.resolve.outputs.dev_version }}
+      rc_version: ${{ steps.resolve.outputs.rc_version }}
       digest: ${{ steps.resolve.outputs.digest }}
       extra_digest: ${{ steps.resolve.outputs.extra_digest }}
     steps:
@@ -130,7 +136,7 @@ jobs:
           dry_run: ${{ inputs.dry_run }}
 
   # ==========================================================================
-  # Staging gates, on the published dev image of the commit. The database has none of its own:
+  # Staging gates, on the published dev image of the commit, by digest (MAIR-1270). The database has none of its own:
   # its tests and schema bench run in the main pipeline, whose green run resolve requires.
   # ==========================================================================
   # MAIR-1406: the ZAP and k6 gates run one job per module of the promoted repo, in parallel:
@@ -202,14 +208,14 @@ jobs:
         timeout-minutes: 15
         uses: ./cicd-repo/actions/integration/apis
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
       # No step timeout, like the BFF ZAP / k6 steps: the job timeout bounds the stack.
       - name: Run integration tests via Docker Compose (BFFs)
         if: inputs.stack == 'bffs'
         uses: ./cicd-repo/actions/integration/bffs
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
           npm_scope: ${{ inputs.npm_scope }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -262,13 +268,13 @@ jobs:
         if: inputs.stack == 'apis'
         uses: ./cicd-repo/actions/security/apis
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
       - name: Run ZAP Security Scan via Docker Compose (BFFs)
         if: inputs.stack == 'bffs'
         uses: ./cicd-repo/actions/security/bffs
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
           npm_scope: ${{ inputs.npm_scope }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -278,7 +284,7 @@ jobs:
         uses: ./cicd-repo/actions/security/fronts
         with:
           node_auth_token: ${{ secrets.GITHUB_TOKEN }}
-          target_image: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          target_image: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
       - name: Dump container logs
         if: failure()
@@ -327,13 +333,13 @@ jobs:
         if: inputs.stack == 'apis'
         uses: ./cicd-repo/actions/performance/apis
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
       - name: Run Performance Tests via Docker Compose (BFFs)
         if: inputs.stack == 'bffs'
         uses: ./cicd-repo/actions/performance/bffs
         with:
-          image_ref: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
           npm_scope: ${{ inputs.npm_scope }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -343,7 +349,7 @@ jobs:
         uses: ./cicd-repo/actions/performance/fronts
         with:
           node_auth_token: ${{ secrets.GITHUB_TOKEN }}
-          target_image: ${{ needs.resolve.outputs.image }}:dev-${{ needs.resolve.outputs.sha_tag }}
+          target_image: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
       - name: Dump container logs
         if: failure()
@@ -382,21 +388,23 @@ jobs:
           ref: ${{ inputs.cicd_version }}
           path: cicd-repo
 
-      # Same digest as dev-<sha>, checked against resolve's digest and the cosign signature.
+      # Same digest as X.Y.Z-dev.N, checked against resolve's digest and the cosign signature,
+      # tagged X.Y.Z-rc.N (MAIR-1270).
       - name: Promote image(s) to Staging
         id: release
         uses: ./cicd-repo/actions/release/docker-release
         with:
           stage: staging
           source_sha: ${{ needs.resolve.outputs.sha }}
+          source_version: ${{ needs.resolve.outputs.source_version }}
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           expected_digest: ${{ needs.resolve.outputs.digest }}
           extra_package_name: ${{ inputs.stack == 'database' && 'liquibase-migrations' || '' }}
           expected_extra_digest: ${{ needs.resolve.outputs.extra_digest }}
 
-      # Same package versions as the v4 pipeline: `0.0.0-staging.<sha7>` for the APIs,
-      # `0.0.0-staging.<sha40>` for the BFFs (the fronts' contract-version.mjs expects it).
+      # [CHANGEMENT] MAIR-1270: X.Y.Z-rc.N (dist-tag staging) from the X.Y.Z-dev.N package of the
+      # commit, for the APIs and the BFFs alike (was 0.0.0-staging.<sha7> / 0.0.0-staging.<sha40>).
       # [CHANGEMENT] MAIR-999: the package release-dev published for the commit is republished under
       # the staging version (same files, new `version`) instead of being generated again (`cargo
       # open_api` compiled the whole API in this job, after the approval). The generation below only
@@ -407,8 +415,8 @@ jobs:
         uses: ./cicd-repo/actions/release/promote-openapi
         with:
           package_name: ${{ inputs.package_name }}
-          from_version: ${{ inputs.stack == 'apis' && format('0.0.0-dev-{0}', needs.resolve.outputs.sha_tag) || format('0.0.0-dev.{0}', needs.resolve.outputs.sha) }}
-          version: ${{ inputs.stack == 'apis' && format('0.0.0-staging.{0}', needs.resolve.outputs.sha_tag) || format('0.0.0-staging.{0}', needs.resolve.outputs.sha) }}
+          from_version: ${{ needs.resolve.outputs.dev_version }}
+          version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -418,7 +426,7 @@ jobs:
         with:
           package_name: ${{ inputs.package_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: 0.0.0-staging.${{ needs.resolve.outputs.sha_tag }}
+          version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
 
       - name: Publish OpenAPI (BFFs)
@@ -427,7 +435,7 @@ jobs:
         with:
           package_name: ${{ inputs.package_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: 0.0.0-staging.${{ needs.resolve.outputs.sha }}
+          version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
           spec_file: ${{ inputs.openapi_spec_path }}
 

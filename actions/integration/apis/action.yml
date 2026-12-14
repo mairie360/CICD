@@ -1,13 +1,13 @@
 name: "Integration tests (APIs)"
 description: >-
   Integration tests of a Rust API through the consumer's `integration_test.sh` (`integration_tests`
-  job of APIs_cicd.yml). Runs against the published `dev-<sha_tag>` image given in `image_ref`. The
+  job of APIs_cicd.yml). Runs against the published image given by digest in `image_ref`. The
   caller logs in to GHCR first, keeps the 15 min step timeout on the step that uses this action and
   dumps the container logs on failure (`integration/container-logs`).
 
 inputs:
   image_ref:
-    description: "Image under test, `<image>:dev-<sha_tag>` from the release-dev outputs (exported as IMAGE_REF)"
+    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF)"
     required: true
 
 runs:

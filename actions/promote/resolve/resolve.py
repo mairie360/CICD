@@ -1,17 +1,24 @@
 """Resolve and check the commit a promote-staging / promote-prod run promotes (MAIR-494).
 
 Standard library only. Reads its parameters from the environment (see `main`) and writes `sha`,
-`sha_tag`, `image`, `digest` and `extra_digest` to $GITHUB_OUTPUT. A promotion is refused (exit 1)
+`image`, `digest`, `extra_digest`, `source_stage` and the versions of the commit (`source_version`,
+`dev_version`, `rc_version`, `version`, `count`) to $GITHUB_OUTPUT. A promotion is refused (exit 1)
 when the commit is not on main, or is not yet on the previous environment:
 
-- staging: `dev-<sha>` exists (both images for the database) and the main CI run of the commit
-  released it (`release-dev` job green, no failed job);
-- prod: `staging-<sha>` exists. In a dry run (MAIR-1007: gates only, nothing promoted) a commit
-  not on staging yet is accepted from `dev-<sha>`, so the prod gates can run on main every night.
+- staging: its dev image `X.Y.Z-dev.N` exists (both images for the database) and the main CI run
+  of the commit released it (`release-dev` job green, no failed job);
+- prod: its staging image `X.Y.Z-rc.N` exists. In a dry run (MAIR-1007: gates only, nothing
+  promoted) a commit not on staging yet is accepted from its dev image, so the prod gates can run
+  on main every night.
 
-The cosign signature and the digest are checked again by `release/docker-release` when it tags.
+MAIR-1270: the tags no longer carry the commit. The image of a commit is the prerelease tag of the
+source stage whose `N` is one the commit can have (first-parent commits since one of the release
+tags it contains, see actions/lib/prerelease.py) and whose `org.opencontainers.image.revision`
+label is the commit. The cosign signature (bound to the commit) and the digest are checked again by
+`release/docker-release` when it tags.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -19,6 +26,18 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[2] / 'lib' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+prerelease = _load('prerelease')
+ghcr = _load('ghcr')
 
 # Commits that never get an image of their own: the release journal (pushed by the release app
 # after a release) and anything else pushed with `[skip ci]`.
@@ -28,6 +47,8 @@ FAILED = {'failure', 'timed_out', 'startup_failure'}
 SOURCE_STAGE = {'staging': 'dev', 'prod': 'staging'}
 # MAIR-1007: stages a dry run may take the image from, in order of preference.
 DRY_RUN_STAGES = {'staging': ['dev'], 'prod': ['staging', 'dev']}
+# MAIR-1270: prerelease suffix of the images of each environment.
+PRERELEASE_STAGE = {'dev': 'dev', 'staging': 'rc'}
 MAX_COMMITS = 50
 
 
@@ -124,14 +145,39 @@ def check_ci(repository, workflow, sha, branch, token):
     print('Main CI run OK: {}'.format(run.get('html_url', run['id'])))
 
 
-def image_digest(ref):
-    """Digest of an image tag, None when the tag does not exist."""
-    result = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', ref, '--format', '{{json .Manifest}}'],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
+class Images:
+    """Prerelease tags of the images of the repo, read once per image (MAIR-1270)."""
+
+    def __init__(self, registry):
+        self.registry = registry
+        self._tags = {}
+        self._revisions = {}
+
+    def tags(self, image):
+        if image not in self._tags:
+            self._tags[image] = self.registry.tags(image)
+        return self._tags[image]
+
+    def revision(self, image, tag):
+        if (image, tag) not in self._revisions:
+            self._revisions[(image, tag)] = self.registry.revision(image, tag)
+        return self._revisions[(image, tag)]
+
+    def find(self, image, sha, stage, counts=None):
+        """Prerelease tag of `sha` on `stage` (`X.Y.Z-dev.N` / `X.Y.Z-rc.N`), None without one.
+
+        Only the tags whose N the commit can have are read (their revision label must be the
+        commit); the highest version wins when a rerun of the dev build left two.
+        """
+        suffix = PRERELEASE_STAGE[stage]
+        counts = prerelease.candidate_counts(sha) if counts is None else counts
+        candidates = [tag for tag in self.tags(image)
+                      if (prerelease.parse_prerelease(tag) or (None, None, None))[1] == suffix
+                      and prerelease.parse_prerelease(tag)[2] in counts]
+        for tag in sorted(candidates, key=prerelease.version_key, reverse=True):
+            if self.revision(image, tag) == sha:
+                return tag
         return None
-    digest = json.loads(result.stdout).get('digest', '')
-    return digest if re.fullmatch(r'sha256:[0-9a-f]{64}', digest) else None
 
 
 def resolve_sha(requested, branch_ref):
@@ -146,7 +192,7 @@ def resolve_sha(requested, branch_ref):
     return sha
 
 
-def main(env):
+def main(env, registry=None):
     target = env['TARGET']
     if target not in SOURCE_STAGE:
         raise Refused('unknown target `{}` (staging | prod)'.format(target))
@@ -154,17 +200,16 @@ def main(env):
     stages = DRY_RUN_STAGES[target] if dry_run else [SOURCE_STAGE[target]]
     branch = env.get('BRANCH', 'main')
     branch_ref = 'origin/' + branch
-    length = int(env.get('SHA_LENGTH', '7'))
     owner = env['GITHUB_REPOSITORY_OWNER'].lower()
-    images = ['ghcr.io/{}/{}'.format(owner, env['PACKAGE_NAME'])]
+    images = ['ghcr.io/{}/{}'.format(owner, env['PACKAGE_NAME'].lower())]
     if env.get('EXTRA_PACKAGE_NAME'):
-        images.append('ghcr.io/{}/{}'.format(owner, env['EXTRA_PACKAGE_NAME']))
-
-    def source_ref(image, sha, stage):
-        return '{}:{}-{}'.format(image, stage, sha[:length])
+        images.append('ghcr.io/{}/{}'.format(owner, env['EXTRA_PACKAGE_NAME'].lower()))
+    registry = registry or ghcr.Registry(env.get('GITHUB_ACTOR', ''), env['GITHUB_TOKEN'])
+    found = Images(registry)
 
     def released(candidate):
-        return any(image_digest(source_ref(images[0], candidate, stage)) is not None for stage in stages)
+        counts = prerelease.candidate_counts(candidate)
+        return any(found.find(images[0], candidate, stage, counts) for stage in stages)
 
     requested = env.get('SHA_INPUT', '').strip()
     if requested:
@@ -173,14 +218,19 @@ def main(env):
         sha = pick_default(first_parent_commits(branch_ref), target, released)
         print('No sha given: promoting {}'.format(sha[:7]))
 
-    # The first stage whose primary image exists; every image must then exist on that stage.
-    stage = next((stage for stage in stages if image_digest(source_ref(images[0], sha, stage)) is not None), stages[0])
+    # The first stage holding the primary image; every image must then have that same tag.
+    counts = prerelease.candidate_counts(sha)
+    stage, tag = next(((stage, found.find(images[0], sha, stage, counts)) for stage in stages
+                       if found.find(images[0], sha, stage, counts)), (stages[0], None))
+    if tag is None:
+        raise Refused('{} has no {} image of {} (X.Y.Z-{}.N labelled with the commit): promote {} to {} first'.format(
+            images[0], stage, sha[:7], PRERELEASE_STAGE[stage], sha[:7], stage))
     digests = []
     for image in images:
-        digest = image_digest(source_ref(image, sha, stage))
-        if digest is None:
-            raise Refused('{} does not exist: promote {} to {} first'.format(source_ref(image, sha, stage), sha[:7], stage))
-        print('{} -> {}'.format(source_ref(image, sha, stage), digest))
+        digest = registry.digest(image, tag)
+        if digest is None or found.revision(image, tag) != sha:
+            raise Refused('{}:{} is not an image of {}: promote {} to {} first'.format(image, tag, sha[:7], sha[:7], stage))
+        print('{}:{} -> {}'.format(image, tag, digest))
         digests.append(digest)
     if dry_run:
         print('Dry run: the gates run on the {} image, nothing is promoted'.format(stage))
@@ -188,20 +238,25 @@ def main(env):
     if target == 'staging':
         check_ci(env['GITHUB_REPOSITORY'], env.get('CI_WORKFLOW', 'cicd.yml'), sha, branch, env['GITHUB_TOKEN'])
 
+    version, _, count = prerelease.parse_prerelease(tag)
     return {
         'sha': sha,
-        'sha_tag': sha[:length],
         'image': images[0],
         'digest': digests[0],
         'extra_digest': digests[1] if len(digests) > 1 else '',
         'source_stage': stage,
+        'source_version': tag,
+        'version': version,
+        'count': str(count),
+        'dev_version': prerelease.promoted(tag, 'dev'),
+        'rc_version': prerelease.promoted(tag, 'rc'),
     }
 
 
 if __name__ == '__main__':
     try:
         outputs = main(os.environ)
-    except Refused as refusal:
+    except (Refused, ghcr.RegistryError) as refusal:
         print('::error title=promote::{}'.format(refusal))
         sys.exit(1)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
@@ -209,7 +264,8 @@ if __name__ == '__main__':
             out.write('{}={}\n'.format(key, value))
     with open(os.environ.get('GITHUB_STEP_SUMMARY', os.devnull), 'a', encoding='utf-8') as summary:
         if os.environ.get('DRY_RUN', 'false').strip().lower() == 'true':
-            summary.write('Dry run of the {} gates on `{}` (`{}`, from {}): nothing is promoted\n'.format(
-                os.environ['TARGET'], outputs['sha'], outputs['digest'], outputs['source_stage']))
+            summary.write('Dry run of the {} gates on `{}` (`{}`, `{}` from {}): nothing is promoted\n'.format(
+                os.environ['TARGET'], outputs['sha'], outputs['digest'], outputs['source_version'], outputs['source_stage']))
         else:
-            summary.write('Promoting `{}` to **{}** (`{}`)\n'.format(outputs['sha'], os.environ['TARGET'], outputs['digest']))
+            summary.write('Promoting `{}` to **{}** (`{}`, `{}`)\n'.format(
+                outputs['sha'], os.environ['TARGET'], outputs['source_version'], outputs['digest']))

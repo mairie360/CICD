@@ -1,0 +1,45 @@
+name: "Prune prerelease tags"
+description: >-
+  Last step of promote-prod (MAIR-1270, `continue-on-error`): removes from GHCR the `X.Y.Z-dev.N`
+  and `X.Y.Z-rc.N` tags of the released version and of the lower versions never released, when
+  their image was built from the released commit or one of its ancestors. Tags only: no digest is
+  deleted (non-promoted images stay pullable by `@sha256:`), npm prereleases are kept. The caller
+  checks out the repo with its history (`fetch-depth: 0`) and grants `packages: write`.
+
+inputs:
+  sha:
+    description: "Released commit (full sha)"
+    required: true
+  version:
+    description: "Released version, X.Y.Z"
+    required: true
+  package_name:
+    description: "Base name of the primary image"
+    required: true
+  extra_package_name:
+    description: "Base name of a second image released with it (database `liquibase-migrations`)"
+    required: false
+    default: ""
+  github_token:
+    description: "Token writing GHCR and deleting the placeholder package versions (secrets.GITHUB_TOKEN)"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Remove the obsolete prerelease tags
+      shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+        VERSION: ${{ inputs.version }}
+        PACKAGE_NAME: ${{ inputs.package_name }}
+        EXTRA_PACKAGE_NAME: ${{ inputs.extra_package_name }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        SCRIPT: ${{ github.action_path }}/prune.py
+      run: |
+        set -euo pipefail
+        owner="${GITHUB_REPOSITORY_OWNER,,}"
+        IMAGES="ghcr.io/$owner/${PACKAGE_NAME,,}"
+        if [ -n "$EXTRA_PACKAGE_NAME" ]; then IMAGES="$IMAGES"$'\n'"ghcr.io/$owner/${EXTRA_PACKAGE_NAME,,}"; fi
+        export IMAGES
+        python3 -I "$SCRIPT"

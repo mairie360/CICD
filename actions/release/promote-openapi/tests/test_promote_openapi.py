@@ -91,8 +91,8 @@ class PromoteOpenapiTest(unittest.TestCase):
             'GITHUB_OUTPUT': str(self.output),
             'GITHUB_REPOSITORY_OWNER': 'Mairie360',
             'PACKAGE_NAME': 'project-api',
-            'FROM_VERSION': '0.0.0-dev-abc1234',
-            'TO_VERSION': '0.0.0-staging.abc1234',
+            'FROM_VERSION': '1.4.1-dev.3',
+            'TO_VERSION': '1.4.1-rc.3',
             'DIST_TAG': 'staging',
             'NODE_AUTH_TOKEN': 'token',
         }
@@ -101,8 +101,8 @@ class PromoteOpenapiTest(unittest.TestCase):
         return self.registry / NAME.replace('/', '__') / (version + '.tgz')
 
     def publish_source(self, **kwargs):
-        make_tarball(self.package('0.0.0-dev-abc1234'),
-                     {'name': NAME, 'version': '0.0.0-dev-abc1234', 'main': './index.ts'},
+        make_tarball(self.package('1.4.1-dev.3'),
+                     {'name': NAME, 'version': '1.4.1-dev.3', 'main': './index.ts'},
                      {'endpoints/projects.ts': 'export const getProjects = 1;\n', 'model/index.ts': 'export {};\n'},
                      **kwargs)
 
@@ -118,13 +118,13 @@ class PromoteOpenapiTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.outputs(), {'published': 'true'})
-        target = self.package('0.0.0-staging.abc1234')
+        target = self.package('1.4.1-rc.3')
         self.assertTrue(target.exists())
         self.assertEqual(target.with_suffix('.tag').read_text(), 'staging')
         with tarfile.open(target) as tar:
             manifest = json.load(tar.extractfile('package/package.json'))
             endpoint = tar.extractfile('package/endpoints/projects.ts').read().decode()
-        self.assertEqual(manifest['version'], '0.0.0-staging.abc1234')
+        self.assertEqual(manifest['version'], '1.4.1-rc.3')
         self.assertEqual(manifest['main'], './index.ts')
         self.assertEqual(endpoint, 'export const getProjects = 1;\n')
         calls = self.log.read_text()
@@ -140,7 +140,7 @@ class PromoteOpenapiTest(unittest.TestCase):
 
     def test_rerun_after_publish_is_a_no_op(self):
         self.publish_source()
-        make_tarball(self.package('0.0.0-staging.abc1234'), {'name': NAME, 'version': '0.0.0-staging.abc1234'}, {})
+        make_tarball(self.package('1.4.1-rc.3'), {'name': NAME, 'version': '1.4.1-rc.3'}, {})
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.outputs(), {'published': 'true'})
@@ -160,10 +160,10 @@ class PromoteOpenapiTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 1)
         self.assertIn('unexpected path', result.stdout)
-        self.assertFalse(self.package('0.0.0-staging.abc1234').exists())
+        self.assertFalse(self.package('1.4.1-rc.3').exists())
 
     def test_refuses_a_tarball_of_another_package(self):
-        make_tarball(self.package('0.0.0-dev-abc1234'), {'name': '@mairie360/other-openapi', 'version': 'x'}, {})
+        make_tarball(self.package('1.4.1-dev.3'), {'name': '@mairie360/other-openapi', 'version': 'x'}, {})
         result = self.run_script()
         self.assertEqual(result.returncode, 1)
         self.assertIn('expected', result.stdout)
@@ -179,17 +179,23 @@ class WorkflowWiringTest(unittest.TestCase):
             self.assertTrue(source in text, '{} {}: source version'.format(workflow, stack))
         self.assertEqual(text.count("steps.promote_openapi.outputs.published != 'true'"), 2, workflow)
 
+    # MAIR-1270: one version from dev to prod, the same for the APIs and the BFFs.
     def test_promote_staging(self):
         self.check('promote-staging.yml', {
-            'apis': "format('0.0.0-dev-{0}', needs.resolve.outputs.sha_tag)",
-            'bffs': "format('0.0.0-dev.{0}', needs.resolve.outputs.sha)",
+            'from dev': 'from_version: ${{ needs.resolve.outputs.dev_version }}',
+            'to rc': 'version: ${{ needs.resolve.outputs.rc_version }}',
         })
 
     def test_promote_prod(self):
         self.check('promote-prod.yml', {
-            'apis': "format('0.0.0-staging.{0}', needs.resolve.outputs.sha_tag)",
-            'bffs': "format('0.0.0-staging.{0}', needs.resolve.outputs.sha)",
+            'from rc': 'from_version: ${{ needs.resolve.outputs.rc_version }}',
         })
+
+    def test_dev_publishes_the_dev_version(self):
+        for workflow in ('APIs_cicd.yml', 'BFFs-cicd.yml'):
+            text = (WORKFLOWS / workflow).read_text()
+            self.assertIn('version: ${{ needs.dev_version.outputs.version }}\n          dist_tag: dev', text, workflow)
+            self.assertNotIn('0.0.0-dev', text.replace('(was 0.0.0-dev-<sha7>)', ''), workflow)
 
     def test_api_pipeline_builds_the_spec_once(self):
         text = (WORKFLOWS / 'APIs_cicd.yml').read_text()

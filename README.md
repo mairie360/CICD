@@ -213,12 +213,51 @@ through the same action:
 
 | Stage | What happens | Tags written |
 | --- | --- | --- |
-| `dev` | single build with an SBOM and a `mode=max` provenance attestation, push as `dev-<sha>` only, Trivy scan of that digest, cosign keyless signature, then the mobile tag | `dev-<sha>`, `dev` |
-| `staging` | resolves the digest of `dev-<sha>` (the promoted commit, `source_sha`, never the mobile `dev`), checks it equals the digest `resolve` read, verifies the cosign signature, re-tags that digest | `staging-<sha>`, `staging` |
-| `prod` | same from `staging-<sha>`, only when a version is released | `<version>`, `latest` |
+| `dev` | single build with an SBOM, a `mode=max` provenance attestation and the commit in the `org.opencontainers.image.revision` label, push as `X.Y.Z-dev.N` only, Trivy scan of that digest, cosign keyless signature, then the mobile tag | `X.Y.Z-dev.N`, `dev` |
+| `staging` | resolves the digest of `X.Y.Z-dev.N` (`source_version`, the tag `resolve` found for the promoted commit, never the mobile `dev`), checks it equals the digest `resolve` read, verifies the cosign signature (bound to the commit, `source_sha`), re-tags that digest | `X.Y.Z-rc.N`, `staging` |
+| `prod` | same from `X.Y.Z-rc.N`, only when a version is released | `X.Y.Z`, `latest` |
 
 `dev` runs in the main pipeline of the four stack workflows; `staging` and `prod` run in
 `promote-staging.yml` / `promote-prod.yml` (see the next section).
+
+### Semver versions from dev to prod (MAIR-1270)
+
+The services (APIs, BFFs, fronts, database) carry one semver version from dev to prod, instead of
+the former `dev-<sha>` / `staging-<sha>` tags that said nothing of the version going to prod:
+
+| Environment | Image tags | OpenAPI package (APIs, BFFs) | Git tag |
+| --- | --- | --- | --- |
+| dev | `X.Y.Z-dev.N`, `dev` | `X.Y.Z-dev.N`, dist-tag `dev` | none |
+| staging | `X.Y.Z-rc.N`, `staging` | `X.Y.Z-rc.N`, dist-tag `staging` | none |
+| prod | `X.Y.Z`, `latest` | `X.Y.Z`, dist-tag `latest` | `vX.Y.Z` + GitHub release |
+
+- `X.Y.Z` is the version semantic-release computes for the commit from the last `v*` tag of prod
+  (`fix` / `perf` → patch, `feat` → minor, breaking → major, the biggest change wins); when no
+  commit since that tag calls for a release, the next patch, so that the dev version still sorts
+  after the last release. `N` is the number of first-parent commits of `main` since that tag.
+- Both are computed **once**, by the `dev_version` job of the main pipeline
+  (`actions/promote/next-version`, outputs `dev_version`, `target_version`, `count`), and carried
+  by the tags: `X.Y.Z-rc.N` always names the same commit and digest as `X.Y.Z-dev.N`, even when a
+  release cut since then would give the commit another version. Prod releases the version
+  `next-version` computes at promotion time, normally the same `X.Y.Z`.
+- `actions/promote/resolve` finds the image of a commit by its prerelease tag (an `N` the commit
+  can have, one per release tag it contains) and its `org.opencontainers.image.revision` label,
+  then the digest and the cosign signature bound to the commit are checked as before.
+- After a prod release, `actions/release/prune-prerelease-tags` (last step of `promote-prod`,
+  `continue-on-error`) removes from GHCR the `-dev.*` / `-rc.*` tags of the released version and
+  of the lower versions never released, when their image is the released commit or one of its
+  ancestors: a commit built after the release keeps its tags and stays promotable. Only tags go:
+  no digest is deleted (an image never promoted stays pullable by `@sha256:…`), and npm
+  prereleases are kept. GHCR cannot delete a tag alone, so the tag is moved onto an empty
+  placeholder manifest whose package version is then deleted (Packages API).
+- Libraries (`back-lib-cicd.yml`, `bffs-lib-cicd.yml`, `front-libs-cicd.yml`) are unchanged.
+
+**Moving a service repo to this major.** Bump `uses:` and `cicd_version` together. The new `dev_version` job needs `contents: write` (semantic-release checks it could push, even in dry run): the calling job must grant it, as every service caller already does. Commits
+released on dev by the previous major only have `dev-<sha>` / `staging-<sha>` tags, which this major
+does not read: promote them with the previous major first, or promote a commit built by this one
+(the commit that bumps the pin is). Update the repo's CI policy tests that check the tags
+(`0.0.0-dev-<sha7>`, `0.0.0-staging.<sha>`, `dev-<sha>`), and the consumers' pins (Deploiment
+values, `@mairie360/*-openapi` versions): `verify-pins` accepts both formats during the move.
 
 Re-tagging uses `docker buildx imagetools create`, which copies the manifest index server side: the
 digest, and so the signature, SBOM and provenance attached to it, are the same in every
@@ -228,7 +267,7 @@ own commit, the one ZAP and k6 tested.
 
 **Trivy.** Pinned `aquasec/trivy:<version>@sha256:<digest>` image (input `trivy_image`), not
 `aquasecurity/trivy-action`, whose tags were rewritten during the March 2026 compromise. Fixable
-`HIGH`/`CRITICAL` vulnerabilities fail the `release-dev` job: the image keeps its `dev-<sha>` tag
+`HIGH`/`CRITICAL` vulnerabilities fail the `release-dev` job: the image keeps its `X.Y.Z-dev.N` tag
 but never gets `dev` and is never promoted. Accept a risk with a `.trivyignore` at the root of the
 repo (one CVE id per line, with a comment saying why and until when); opt out temporarily with
 `image_scan_fail_on_findings: false`.
@@ -261,16 +300,16 @@ cosign verify ghcr.io/mairie360/<package>:<tag> \
 A push to `main` only runs the checks and `release-dev`: every commit of `main` reaches dev, and
 nothing waits on an approval any more. Staging and prod are manual runs of each service repo, one
 workflow per environment, each calling a reusable workflow of this repo. No image is rebuilt: the
-`dev-<sha>` digest the main pipeline built and signed is tagged `staging-<sha>`, then
-`<version>` / `latest`.
+`X.Y.Z-dev.N` digest the main pipeline built and signed is tagged `X.Y.Z-rc.N`, then
+`X.Y.Z` / `latest` (MAIR-1270).
 
 | | `promote-staging.yml` | `promote-prod.yml` |
 | --- | --- | --- |
 | Commit | `sha` input, else main's newest commit (release journal / `[skip ci]` commits left out) | `sha` input, else main's newest commit released on staging |
-| Refused unless | `dev-<sha>` exists (both images for the database) and the main run of the commit has a green `release-dev` and no failed job | `staging-<sha>` exists, and every internal pin of the commit is published and reproducible (`verify-pins`, MAIR-1005) |
-| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP and k6 (APIs, BFFs, fronts) on `<image>:dev-<sha>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
+| Refused unless | its `X.Y.Z-dev.N` image exists (both images for the database) and the main run of the commit has a green `release-dev` and no failed job | its `X.Y.Z-rc.N` image exists, and every internal pin of the commit is published and reproducible (`verify-pins`, MAIR-1005) |
+| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP and k6 (APIs, BFFs, fronts) on `<image>@<dev digest>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
 | Environment | `Staging` | `Prod` |
-| Publishes | `staging-<sha>` / `staging`, `@mairie360/<name>-openapi@0.0.0-staging.<sha>` (APIs: 7 chars, BFFs: 40) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>` |
+| Publishes | `X.Y.Z-rc.N` / `staging`, `@mairie360/<name>-openapi@X.Y.Z-rc.N` (dist-tag `staging`) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>`; then the obsolete `-dev.*` / `-rc.*` tags are pruned |
 
 **One ZAP / k6 job per module (MAIR-1406).** A repo whose scans run in several self-contained passes
 (the merged API, BFF and front, one pass per module or section) lists them in an executable
@@ -296,7 +335,7 @@ with nothing to release (only `chore` / `ci` / `docs` commits since the last tag
 Both promotions take a `dry_run` input (boolean, default `false`, MAIR-1007): every gate of the
 stack runs, then `promote` is skipped, so nothing is tagged, released, published or journaled and
 no `Staging` / `Prod` approval is requested. `promote-prod.yml` in dry run also accepts a commit
-that is not on staging yet (`resolve` takes `staging-<sha>`, else `dev-<sha>`; the default commit
+that is not on staging yet (`resolve` takes the `X.Y.Z-rc.N` image, else the `X.Y.Z-dev.N` one; the default commit
 is then main's newest commit released on dev), plays the end-to-end journeys even when nothing would
 be released, and `verify-pins` only warns. A failed gate still notifies n8n. Without `dry_run` the
 behaviour is unchanged. Example: `gh workflow run promote-prod.yml -f dry_run=true` once the
@@ -309,14 +348,14 @@ dependency of its `package.json` must be an exact published version (`X.Y.Z`, or
 build: contracts are only bumped when the code needs a new route or field), and every upstream
 `ghcr.io/mairie360/*` image of its test stacks (`docker-compose-*.yml` at the root; the local
 `docker-compose.yml` and the repo's own images are left out) must use the moving tag of the stage,
-`${UPSTREAM_TAG:-dev}`, or an existing `X.Y.Z` tag (a `dev-<sha>` tag passes only with the digest
-of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
+`${UPSTREAM_TAG:-dev}`, or an existing `X.Y.Z` tag (a `X.Y.Z-dev.N` / `X.Y.Z-rc.N` tag, or a former
+`dev-<sha>` one, passes only with the digest of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
 pin and a table in the job summary.
 
 ### Gates on every main push (`main_gates`)
 
 With `main_gates: true`, `APIs_cicd.yml` and `frontend-cicd.yml` call `main-gates.yml` after
-`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>:dev-<sha>`, one ZAP / k6 job per
+`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>@<dev digest>`, one ZAP / k6 job per
 module, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
 built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `promote-staging.yml`.
 
@@ -352,8 +391,8 @@ action that starts a stack, writes the digest behind each tag into the job summa
 can pull newer upstreams. Locally the default is `dev`.
 
 The OpenAPI package of a promotion is not generated again (MAIR-999): `actions/release/promote-openapi`
-downloads the package of the previous environment (`0.0.0-dev-<sha7>` / `0.0.0-dev.<sha40>` for
-staging, `0.0.0-staging.<sha>` for prod), changes its `version` and publishes it with the new
+downloads the package of the previous environment (`X.Y.Z-dev.N` for staging, `X.Y.Z-rc.N` for
+prod, MAIR-1270), changes its `version` and publishes it with the new
 dist-tag, so the promote job compiles nothing after the approval and the contents are the ones dev
 tested. Only when that package does not exist (a commit released before MAIR-999) does the job fall
 back to `publish-openapi-rust` / `publish-openapi-typescript`; any other registry error fails it.
@@ -440,7 +479,7 @@ found while promoting, and each fix cost another dev → staging → prod pass. 
   review, RGAA pre-audit, GDPR inventory proposals): the other nights the gates get no
   `ANTHROPIC_REVIEW_API_KEY` and run without them. A manual run always runs, with the reviews if `ai`.
 - `staging`, then `prod`: `promote-staging.yml` and `promote-prod.yml` on that commit with
-  `dry_run: true` (prod accepts the `dev-<sha>` image, `verify-pins` only warns). A failure sends
+  `dry_run: true` (prod accepts the `X.Y.Z-dev.N` image, `verify-pins` only warns). A failure sends
   the usual n8n notification (`notify-cicd-failure`), which opens a ticket.
 
 Crons are spread between repos (minute and hour differ) so they do not all start the same stacks
@@ -548,7 +587,7 @@ provides an `integration_test.sh` of the same shape as its `security_test.sh` (b
 BFF with `--bail` and writes the junit report to `newman-reports/newman.xml` (relative to the
 repo root, the script creates the folder). The script's exit code is newman's. The action
 (`actions/integration/bffs`: `image_ref`, `npm_scope`, `github_token`) logs in to GHCR, writes
-the build `.npmrc`, runs the script with `IMAGE_REF=<image>:dev-<sha>`, then, whatever the
+the build `.npmrc`, runs the script with `IMAGE_REF=<image>@<dev digest>`, then, whatever the
 outcome, summarizes the report in the job summary (total / passed / failed, the failed
 assertions with their request and message, or a note when the file is missing) and uploads
 `newman-reports/` as the `newman-report-<package_name>` artifact (14 days). The job has no step
@@ -751,7 +790,7 @@ The prod promotion of a front (`stack: fronts`) runs its Playwright user journey
 release, in the `e2e_tests` job, next to the database's `release_folder`. The job logs in to GHCR,
 checks out the promoted commit and runs the front's `./e2e_test.sh` with
 `TARGET_IMAGE=<image>@<digest>`: the digest `resolve` checked on staging, never a rebuild nor the
-mobile `staging-<sha>` tag. The job only runs when a version will be released. The
+mobile `staging` tag. The job only runs when a version will be released. The
 script starts the front's `docker-compose-e2e.yml` (database, APIs, BFFs at the tags pinned in
 the file, the front image under test, and a `playwright` service that runs the specs of `e2e/`),
 then tears it down. RGPD, RGAA and E2E are three independent gates: each has its own stack and
@@ -776,9 +815,9 @@ at least one nominal and one refusal journey, and `npm run e2e` for local iterat
   `release_published` / `release_version`.
 - Add `promote-staging.yml` and `promote-prod.yml` as above, pinned to the same ref as `cicd.yml`,
   and add them to the Renovate custom manager of the repo, so one Renovate PR bumps the three files.
-- Commits released by the v4 pipeline promote as is: `resolve` only needs their `dev-<sha>` (and a
-  green `release-dev`; the `cancelled` Staging / Prod jobs of the old runs do not count as failures)
-  or their `staging-<sha>`.
+- Commits released by the v4 pipeline promoted as is with the v4 / v5 majors (their `dev-<sha>` /
+  `staging-<sha>` tags); since MAIR-1270 a commit must have been released on dev by the current
+  major (`X.Y.Z-dev.N`), see "Semver versions from dev to prod".
 
 ## GDPR PR checklist (`gdpr-pr-cicd.yml`, MAIR-295)
 

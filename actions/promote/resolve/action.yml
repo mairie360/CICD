@@ -2,7 +2,8 @@ name: "Resolve the promoted commit"
 description: >-
   Picks the commit a promote-staging / promote-prod run promotes (the `sha` input, else the newest
   eligible commit of main) and refuses it unless it is already on the previous environment:
-  `dev-<sha>` released by a green main CI run for staging, `staging-<sha>` for prod (MAIR-494).
+  its `X.Y.Z-dev.N` image released by a green main CI run for staging, its `X.Y.Z-rc.N` image for
+  prod (MAIR-494, MAIR-1270: found by the image's revision label, not by the tag).
   The caller checks out the repo with `fetch-depth: 0` first.
 
 inputs:
@@ -36,9 +37,6 @@ outputs:
   sha:
     description: "Full sha of the promoted commit"
     value: ${{ steps.resolve.outputs.sha }}
-  sha_tag:
-    description: "Short sha used in the `dev-` / `staging-` tags"
-    value: ${{ steps.resolve.outputs.sha_tag }}
   image:
     description: "Primary image, without tag"
     value: ${{ steps.resolve.outputs.image }}
@@ -51,6 +49,22 @@ outputs:
   source_stage:
     description: "Stage the image comes from (dev | staging; dev for a prod dry run of a commit not on staging)"
     value: ${{ steps.resolve.outputs.source_stage }}
+  # [NOUVEAU] MAIR-1270: the prerelease versions of the commit, carried by its tags since the dev build.
+  source_version:
+    description: "Tag the image is promoted from (`X.Y.Z-dev.N` on dev, `X.Y.Z-rc.N` on staging)"
+    value: ${{ steps.resolve.outputs.source_version }}
+  dev_version:
+    description: "Dev version of the commit (`X.Y.Z-dev.N`): its dev image and contract package"
+    value: ${{ steps.resolve.outputs.dev_version }}
+  rc_version:
+    description: "Staging version of the commit (`X.Y.Z-rc.N`, same X.Y.Z and N)"
+    value: ${{ steps.resolve.outputs.rc_version }}
+  version:
+    description: "X.Y.Z the dev build aimed at (prod releases the version next-version computes)"
+    value: ${{ steps.resolve.outputs.version }}
+  count:
+    description: "N of the prerelease versions"
+    value: ${{ steps.resolve.outputs.count }}
 
 runs:
   using: "composite"

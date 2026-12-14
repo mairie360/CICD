@@ -2,9 +2,9 @@ name: Promote to Prod
 
 # MAIR-494: the prod promotion is a manual run of each service repo (its
 # `.github/workflows/promote-prod.yml`, `workflow_dispatch` on main). No rebuild: the digest of
-# `staging-<sha>` gets the semver tag and `latest`.
+# `X.Y.Z-rc.N` (MAIR-1270) gets the semver tag and `latest`.
 #
-#   resolve       the commit (input, else main's newest one on staging) must have `staging-<sha>`,
+#   resolve       the commit (input, else main's newest one on staging) must have its `X.Y.Z-rc.N` image,
 #                 and its internal pins must be published and reproducible (verify-pins, MAIR-1005)
 #   version       semantic-release dry run on that commit (it can be behind main's tip)
 #   release_folder  database only: the Liquibase release folder matches that version (MAIR-491)
@@ -15,9 +15,10 @@ name: Promote to Prod
 #   e2e_tests     fronts only: Playwright user journeys of the front's `e2e/` on the stack of its
 #                 `docker-compose-e2e.yml`, with the staging digest under promotion (MAIR-602)
 #   promote       environment Prod: tag + GitHub release on the commit, retag by digest,
-#                 OpenAPI semver package (the staging package republished, MAIR-999), release journal
+#                 OpenAPI semver package (the staging package republished, MAIR-999), release journal,
+#                 then the `-dev.N` / `-rc.N` tags the release made obsolete are removed (MAIR-1270)
 #
-# dry_run (MAIR-1007): resolve also accepts a commit only on dev (`dev-<sha>`), verify-pins only
+# dry_run (MAIR-1007): resolve also accepts a commit only on dev (`X.Y.Z-dev.N`), verify-pins only
 # warns, every gate runs and `promote` is skipped. nightly-gates.yml calls it on main.
 #
 # The prod gates of epic MAIR-492 (RGPD MAIR-604, RGAA MAIR-317/319, E2E MAIR-602) plug in as jobs
@@ -133,8 +134,9 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
-      sha_tag: ${{ steps.resolve.outputs.sha_tag }}
       image: ${{ steps.resolve.outputs.image }}
+      source_version: ${{ steps.resolve.outputs.source_version }}
+      rc_version: ${{ steps.resolve.outputs.rc_version }}
       digest: ${{ steps.resolve.outputs.digest }}
       extra_digest: ${{ steps.resolve.outputs.extra_digest }}
     steps:
@@ -470,7 +472,7 @@ jobs:
           sparse-checkout: actions
 
       # By digest, the one resolve checked on staging: the journeys run on what prod will get,
-      # even if the mobile staging-<sha> tag moves during the run.
+      # even if the mobile `staging` tag moves during the run.
       - name: Run the end-to-end journeys via Docker Compose
         timeout-minutes: 25
         uses: ./cicd-repo/actions/e2e/fronts
@@ -508,10 +510,12 @@ jobs:
       contents: write
       packages: write
     steps:
+      # The history: the tag pruning keeps the prerelease tags of the commits after this one.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
 
       - name: Checkout CICD Tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -542,6 +546,7 @@ jobs:
         with:
           stage: prod
           source_sha: ${{ needs.resolve.outputs.sha }}
+          source_version: ${{ needs.resolve.outputs.source_version }}
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           expected_digest: ${{ needs.resolve.outputs.digest }}
@@ -618,6 +623,7 @@ jobs:
           cp "$RUNNER_TEMP/rgaa-report/report.json" "$RUNNER_TEMP/rgaa-report.json"
           gh release upload "v$VERSION" "$RUNNER_TEMP/rgaa-report.json" --repo "$GITHUB_REPOSITORY" --clobber
 
+      # [CHANGEMENT] MAIR-1270: from X.Y.Z-rc.N (was 0.0.0-staging.<sha7> / 0.0.0-staging.<sha40>).
       # [CHANGEMENT] MAIR-999: the staging package of the commit is republished under the semver
       # (same files, new `version`) instead of being generated again (`cargo open_api` compiled the
       # whole API after the Prod approval). The generation below only runs when that package does not
@@ -628,7 +634,7 @@ jobs:
         uses: ./cicd-repo/actions/release/promote-openapi
         with:
           package_name: ${{ inputs.package_name }}
-          from_version: ${{ inputs.stack == 'apis' && format('0.0.0-staging.{0}', needs.resolve.outputs.sha_tag) || format('0.0.0-staging.{0}', needs.resolve.outputs.sha) }}
+          from_version: ${{ needs.resolve.outputs.rc_version }}
           version: ${{ needs.version.outputs.version }}
           dist_tag: latest
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -649,6 +655,21 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.version.outputs.version }}
           spec_file: ${{ inputs.openapi_spec_path }}
+
+      # [NOUVEAU] MAIR-1270: the `-dev.N` / `-rc.N` tags of the released version, and of the lower
+      # versions never released, go from GHCR when their image is this commit or one before it (a
+      # later commit keeps its tags and stays promotable). Tags only: every digest stays pullable,
+      # npm prereleases are kept. Never fails the release.
+      - name: Prune the prerelease tags
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: ./cicd-repo/actions/release/prune-prerelease-tags
+        with:
+          sha: ${{ needs.resolve.outputs.sha }}
+          version: ${{ needs.version.outputs.version }}
+          package_name: ${{ inputs.package_name }}
+          extra_package_name: ${{ inputs.stack == 'database' && 'liquibase-migrations' || '' }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
   notify-cicd-failure:
     name: Notify n8n on failure

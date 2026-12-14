@@ -2,11 +2,11 @@ name: "Dynamic security tests (BFFs)"
 description: >-
   OWASP ZAP scan of a BFF through the consumer's `security_test.sh`, with the OpenAPI coverage gate
   (`tests/zap/zap_hooks.py`) (`security_tests` job of BFFs-cicd.yml). Runs against the published
-  `dev-<sha_tag>` image given in `image_ref`.
+  image given by digest in `image_ref`.
 
 inputs:
   image_ref:
-    description: "Image under test, `<image>:dev-<sha_tag>` from the release-dev outputs (exported as IMAGE_REF)"
+    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF)"
     required: true
   npm_scope:
     description: "npm scope hosted on GitHub Packages (the workflow input npm_scope)"
@@ -44,7 +44,7 @@ runs:
           '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' \
           > .npmrc
 
-    # IMAGE_REF pointe sur le tag dev-<sha_tag> exact buildé par ce run
+    # IMAGE_REF pointe sur le digest exact buildé par ce run (MAIR-1270)
     # (plus fiable que dev-latest si plusieurs pushs se suivent).
     - name: Run ZAP Security Scan via Docker Compose
       shell: bash
