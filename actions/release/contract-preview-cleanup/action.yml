@@ -1,0 +1,27 @@
+name: "Contract preview cleanup"
+description: >-
+  MAIR-1244: deletes the contract previews (`0.0.0-pr-<n>-<sha7>`) of a closed pull request.
+  Called by contract-preview-cleanup.yml on `pull_request: closed`; needs `packages: write`.
+
+inputs:
+  package_name:
+    description: "Image base name of the producer (the package is @<owner>/<package_name>-openapi)"
+    required: true
+  pr_number:
+    description: "Number of the closed pull request"
+    required: true
+  github_token:
+    description: "Token with packages: write"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Delete the previews
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        OWNER: ${{ github.repository_owner }}
+        PACKAGE: ${{ inputs.package_name }}-openapi
+        PR_NUMBER: ${{ inputs.pr_number }}
+      run: python3 "$GITHUB_ACTION_PATH/cleanup.py" --owner "$OWNER" --package "$PACKAGE" --pr "$PR_NUMBER"

@@ -367,6 +367,62 @@ jobs:
       cicd_version: ${{ inputs.cicd_version }}
       image_ref: ${{ needs.release-dev.outputs.image }}@${{ needs.release-dev.outputs.digest }}
 
+  # [NOUVEAU] MAIR-1244 (epic MAIR-1242): the contract of a pull request is published as a
+  # preview, `0.0.0-pr-<n>-<sha7>` under the `pr` dist-tag, so that the consumer's pull request (BFF,
+  # front) can pin it and be developed and tested before this one is merged. A consumer cannot merge
+  # with such a pin (`contract_pins` of the stack workflows); the previews are deleted when the
+  # pull request closes (contract-preview-cleanup.yml, called on `pull_request: closed`). Pull
+  # requests of a fork (no `packages: write`) and of bots (Renovate) publish nothing.
+  contract_preview:
+    name: Contract preview
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download the OpenAPI spec
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: openapi-spec
+          path: ${{ runner.temp }}/openapi
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Preview version
+        id: version
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          version="0.0.0-pr-${PR_NUMBER}-${HEAD_SHA::7}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Contract preview: \`$version\` (dist-tag \`pr\`). Pin it in the consumer's pull request; replace it by the \`dev\` package once this one is merged." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the contract preview
+        uses: ./cicd-repo/actions/release/publish-openapi-rust
+        with:
+          package_name: ${{ inputs.package_name }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ steps.version.outputs.version }}
+          dist_tag: pr
+          spec_file: ${{ runner.temp }}/openapi/openapi.json
+          skip_existing: "true"
+
   # [NOUVEAU] MAIR-291: the responses of the OpenAPI contract carry no credentials column of the
   # GDPR inventory (actions/security/gdpr-contract). A check job of every event: `release-dev` does
   # not need it, but promote-staging refuses a commit whose main run has a failed job (MAIR-494).
@@ -420,6 +476,7 @@ jobs:
       - release-dev
       - main_gates
       - gdpr_contract
+      - contract_preview
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools

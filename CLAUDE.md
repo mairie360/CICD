@@ -96,6 +96,8 @@ Key invariants:
 - **One gate job per module** (MAIR-1406): promote-staging's `modules` job runs `scripts/test-modules.sh zap|k6` of the promoted commit (`actions/promote/test-modules`, one module per line, names `[a-z0-9-]+`, `all` reserved) and the `security_tests` / `performance_tests` jobs become a matrix over those lists (`fail-fast: false`, job name `… (<module>)`, `TEST_MODULES=<module>` in the job env, so the repo's `security_test.sh` / `performance_test.sh` run that module only). A repo without the script gets `["all"]`: one job with `TEST_MODULES` empty (a consumer script treats empty and unset alike), today's single pass. An empty list skips the gate (`promote` only refuses failure / cancelled). Each module starts its own stack, so the promotion lasts as long as its longest module. Tests: `python3 -m unittest discover -s actions/promote/test-modules/tests` (listing + matrix wiring, in `lint.yml`).
 - **One unit-test job per crate** (MAIR-1413): in `APIs_cicd.yml`, `unit_test_crates` lists the workspace members (`actions/unit-tests/rust-crates`, `cargo metadata --no-deps`; `["all"]` for a single-crate repo), `unit_test_crate` is a matrix over them (`fail-fast: false`, job name `Unit tests (<crate>)`) running `cargo cov --exclude <every other member>` (the consumer's alias keeps its threshold and must pass `--workspace`; the threshold therefore applies per crate) and uploading to Codecov with the crate as flag, and `unit_test` (`Unit tests`, the check the rulesets require, needed by `release-dev`) fails unless every crate job passed. Tests: `python3 -m unittest discover -s actions/unit-tests/rust-crates/tests` (in `lint.yml`).
 - **Gates on main**: with `main_gates: true`, `APIs_cicd.yml` (`gates_stack: bffs` for a BFF) and `frontend-cicd.yml` call `main-gates.yml` after `release-dev`: the same integration / ZAP / k6 jobs as promote-staging, `UPSTREAM_TAG: dev`. The jobs of the two files are twins, change them together (`tests/main_gates`, in `lint.yml`, compares their actions and timeouts). Each job has its own `cancel-in-progress` concurrency group (per module) and the `latest` job stops a push that is no longer the tip of `main` (a slower, older push would otherwise cancel the newer one), so only the last push is tested; a cancelled gate does not block a promotion, a failed one does. `weekly-image-scan.yml` scans the published images of the services listed in its matrix (`actions/security/image-scan`).
+- **Whole platform in one run** (MAIR-1243, epic MAIR-1242): `promote-all.yml` (manual, `environment`, optional Deploiment release manifest, `dry_run`) plans the commit of each service repo (skipping a repo already promoted: `staging-<sha7>` published / a `v*` tag on the commit), dispatches each repo's own `promote-staging.yml` / `promote-prod.yml` layer by layer (Database | Auth_API | Mairie360_API, Compliance_API | Mairie360_BFF | fronts; gates and per-repo approvals unchanged) and opens one Deploiment PR pinning the tags (`actions/promote/promote-all`, tests in `lint.yml`; secrets `PROMOTE_APP_ID` / `PROMOTE_APP_PK` of the `Promote` environment). Its `REPOS` follows Deploiment's `scripts/release-manifest.py`.
+- **Contract previews** (MAIR-1244): `contract_preview` of `APIs_cicd.yml` publishes `0.0.0-pr-<n>-<sha7>` (dist-tag `pr`) on same-repo, non-bot pull requests; `contract_pins` of `frontend-cicd.yml` (`actions/security/contract-pins`, needed by `release-dev`) fails while a front pins one; `contract-preview-cleanup.yml` (called by the producers on `pull_request: closed`) deletes them. It is the only stack job with a write scope off main (`packages: write`): `PULL_REQUEST_WRITE_EXCEPTIONS` of `tests/pins/test_pins.py` lists it, and the test of MAIR-1304 keeps its scopes and its same-repo / non-bot gate; every other write scope needs a condition that requires main.
 - **Dry run** (MAIR-1007): `dry_run: true` on promote-staging / promote-prod runs every gate and skips `promote` (`&& !inputs.dry_run` in its `if`), the only job that tags, publishes, writes the release journal or requests an environment. Prod dry runs accept the `X.Y.Z-dev.N` image when the `X.Y.Z-rc.N` one is missing (`DRY_RUN_STAGES` in `resolve.py`, output `source_stage`), run `e2e_tests` whatever the version and run `verify-pins` in `report` mode. `DryRunWiringTest` in `actions/promote/resolve/tests` keeps every publishing step out of the other jobs.
 - **Promotions create no commit**: the release journal is the body of the prod release, the tag (pushed alone by `create-release`, with the release app token) starts no pipeline as long as the services' `on.push` filters `branches`, and the release uses the run's `GITHUB_TOKEN`. `actions/promote/resolve/tests` asserts it; keep `git push` / `git commit` out of the promote workflows and any push other than that tag out of `create-release`.
 - GitHub **Environments** (`Staging`, `Prod`, `Release`, and the misc `release`/`releasee` in `front-libs`) hold the approval gates and environment-scoped secrets. Environment names are load-bearing strings. `release-dev` has no environment on purpose (MAIR-416): every commit on `main` goes to dev without approval; keep env-scoped secrets out of it.
@@ -115,6 +117,13 @@ a new one here when a workflow bug is found and left unfixed.
   `index.ts`. Every consumer imports a subpath (`@mairie360/<x>-openapi/endpoints/<file>`,
   `…/model`), which works; an import of the package root fails to resolve. Generate an `index.ts`
   re-exporting both folders, or drop `main` / `types`, before anyone relies on the root.
+
+- **`promote-all` still reads the tags of CICD v5** (MAIR-1243 merged before MAIR-1270). Its plan
+  treats a repo as promoted to staging when every image has `staging-<sha7>`, and its Deploiment PR
+  pins `staging-<sha7>`. A service repo that moved to v6 publishes `X.Y.Z-rc.N` instead: `promote-all`
+  then dispatches it again (its own promotion is idempotent) and pins a tag that does not exist. Teach
+  `promote_all.py` the `X.Y.Z-rc.N` images (revision label, `actions/lib/ghcr.py`) before the first
+  service repo pins v6.
 
 ## OpenAPI coverage gate (`tests/`, MAIR-194)
 
@@ -257,7 +266,7 @@ Semgrep rules (`tests/semgrep/gdpr/<rule>.yml` + annotated `<rule>.<ext>`, `semg
 mairie360/.github): exactly one of `- [x] No` / `- [x] Yes`, and for "Yes" the inventory (changed in
 the PR when the repo holds it, `inventory_path`; else a non-placeholder `Inventory:` line).
 `pr/ai.mjs` asks Claude about the diff (cached by model + diff + answer), warning only.
-`pr/check.mjs` is the CLI (exit 0 / 1 / 2). Action `actions/security/gdpr-pr-checklist`, reusable workflow
+`pr/check.mjs` is the CLI (exit 0 / 1 / 2). `pr/mechanical.mjs` (MAIR-1248): a PR whose diff is only version bumps of manifests, lockfiles, or a front contract regenerated with a bumped `*-openapi` package is exempt (no section, no AI review); decided from the diff only. Action `actions/security/gdpr-pr-checklist`, reusable workflow
 `gdpr-pr-cicd.yml`, called by a per-repo `gdpr-pr.yml` on `pull_request` with the `edited` type (the
 stack workflows do not get `edited` events).
 
@@ -310,14 +319,16 @@ actions/
   security/<stack>       stack-specific security check                            apis bffs fronts (ZAP) back-lib (cargo audit/deny) front-lib (npm audit + typecheck) terraform (Trivy IaC config scan)
   security/gdpr-contract   GDPR check of the OpenAPI contract (MAIR-291, APIs / BFFs, every event)
   security/gdpr-pr-checklist   GDPR question of the PR description (MAIR-295, gdpr-pr-cicd.yml)
+  security/contract-pins   no contract preview (0.0.0-pr-*) pinned at merge time (MAIR-1244, frontend-cicd.yml)
   security/image-scan      weekly Trivy scan of the published images (weekly-image-scan.yml)
   security/semgrep, security/gitleaks   cross-stack SAST / secret scan (security_sast job of every workflow but the fronts')
   security/semgrep-pypi, security/gitleaks-binary   same scans from the hash-checked Semgrep wheel / Gitleaks release binary, no Docker Hub pull (fronts, frontend-dev-exception.yml, lint.yml)
   performance/<stack>    load / bench test                                        apis bffs fronts (k6) db (schema bench)
+  performance/memory     memory_watch.py + run.sh of the k6 gates: not an action, run by apis / bffs / fronts
   e2e/<stack>            Playwright user journeys on the front's docker-compose-e2e.yml stack (promote-prod gate, MAIR-602)   fronts
-  release/               docker-release, semantic-tag, publish-openapi-rust, publish-openapi-typescript, promote-openapi, prune-prerelease-tags (MAIR-1270), release-folder, release-journal, accessibility-section, docker-manual-build,
+  release/               contract-preview-cleanup (MAIR-1244), docker-release, semantic-tag, publish-openapi-rust, publish-openapi-typescript, promote-openapi, prune-prerelease-tags (MAIR-1270), release-folder, release-journal, accessibility-section, docker-manual-build,
                          frontend-dev-exception (check_policy.py of frontend-dev-exception.yml)
-  promote/               resolve (commit + checks), nightly-check (MAIR-1008), verify-pins (prod: internal pins are published and reproducible, MAIR-1005), next-version (dry run on a commit behind main), create-release; the prod gates of MAIR-492 go here:
+  promote/               promote-all (MAIR-1243: plan, dispatch, one Deploiment PR), resolve (commit + checks), nightly-check (MAIR-1008), verify-pins (prod: internal pins are published and reproducible, MAIR-1005), next-version (dry run on a commit behind main), create-release; the prod gates of MAIR-492 go here:
                          gdpr-inventory (MAIR-285, database), gdpr-marker (MAIR-290, APIs / BFFs),
                          gdpr-simulation (APIs / BFFs / fronts), rgaa-front (fronts);
                          gdpr-gates/tests: wiring test of the GDPR gates

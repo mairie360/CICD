@@ -14,6 +14,12 @@ inputs:
   github_token:
     description: "Token used to pull from GHCR and GitHub Packages (the caller passes secrets.GITHUB_TOKEN)"
     required: true
+  memory_budget_mib:
+    description: >-
+      Memory budget of the service under test in MiB: its container is capped there
+      during the run and the job fails when it goes over it or is OOM-killed. Empty: 512, the memory limit of a BFF in the chart.
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -49,7 +55,10 @@ runs:
       env:
         IMAGE_REF: ${{ inputs.image_ref }}
         NODE_AUTH_TOKEN: ${{ inputs.github_token }}
-      run: bash ./performance_test.sh
+        MEMORY_BUDGET_MIB: ${{ inputs.memory_budget_mib }}
+      # [NOUVEAU] memory of the run sampled beside it (see actions/performance/memory).
+      run: |
+        "${{ github.action_path }}/../memory/run.sh" "$IMAGE_REF" "${MEMORY_BUDGET_MIB:-512}" bash ./performance_test.sh
 
     - name: Supprimer le .npmrc de build
       if: always()

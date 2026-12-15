@@ -53,6 +53,9 @@ jobs:
       - name: Test the newman report summary of the BFF integration gate
         run: python3 -m unittest discover -s actions/integration/bffs/tests -v
 
+      - name: Test the memory budget of the k6 gates
+        run: python3 -m unittest discover -s actions/performance/memory/tests -v
+
       - name: Test the release journal
         run: python3 -m unittest discover -s actions/release/release-journal/tests -v
 
@@ -114,6 +117,17 @@ jobs:
 
       - name: Test the prerelease tag pruning
         run: python3 -m unittest discover -s actions/release/prune-prerelease-tags/tests -v
+
+      # MAIR-1243: one workflow promotes the whole platform and opens one Deploiment PR.
+      - name: Test the platform promotion (promote-all)
+        run: python3 -m unittest discover -s actions/promote/promote-all/tests -v
+
+      # MAIR-1244: contract previews of the pull requests, their cleanup and the merge guard.
+      - name: Test the contract preview pins
+        run: python3 -m unittest discover -s actions/security/contract-pins/tests -v
+
+      - name: Test the contract preview cleanup
+        run: python3 -m unittest discover -s actions/release/contract-preview-cleanup/tests -v
 
       # MAIR-999: the promotions republish the dev / staging OpenAPI package instead of compiling it.
       - name: Test the OpenAPI package promotion

@@ -1,0 +1,325 @@
+# [NOUVEAU] MAIR-1243 (epic MAIR-1242): promote the whole platform in one run.
+#
+# A platform promotion used to go layer by layer (database -> API_lib -> APIs -> bffs_lib -> BFF ->
+# lib-components -> fronts -> Deploiment), each layer released again to embed the previous one: one
+# PR and one release per repo. Every service image is already built once on dev (`dev-<sha>`):
+# this workflow only dispatches each repo's own `promote-staging.yml` / `promote-prod.yml` on the
+# chosen commit, layer after layer (upstreams first, their gates test against the upstream images
+# of the stage, MAIR-998), then opens ONE Deploiment pull request pinning the new tags.
+#
+#   plan        commit of each repo (the release manifest of Deploiment, else main's newest with a
+#               pipeline) and whether it is already promoted (staging-<sha> published / a v* tag
+#               on the commit): an up-to-date repo is not dispatched again
+#   layer1..5   Database | Auth_API | Mairie360_API, Compliance_API | Mairie360_BFF | the fronts;
+#               each repo's promotion keeps its own gates and its environment approval (Prod
+#               stays a manual approval, per repo)
+#   deploiment  one PR on Deploiment: staging -> clusters/mairie360/instances/staging/values.yaml,
+#               prod -> clusters/_base/prod.yaml (+ semver of the release manifest). Staging is
+#               still synced by hand in Argo CD once the PR is merged and promoted (Deploiment
+#               `Promote`), prod keeps its Promote approval.
+#   dry_run     plan + the Deploiment diff in the job summary and as an artifact: nothing is
+#               dispatched, tagged or opened
+#
+# Contract pins (@mairie360/*-openapi) are not bumped here: a consumer bumps its contract only
+# when its code needs it (MAIR-998).
+#
+# Secrets (environment `Promote` of this repo, deployment branch `main`): PROMOTE_APP_ID /
+# PROMOTE_APP_PK, a GitHub App installed on the service repos and Deploiment with
+# `actions: write` (dispatch the promotions), `contents: write` and `pull_requests: write`
+# (Deploiment branch and PR). Script and tests: actions/promote/promote-all.
+name: Promote all
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to promote the platform to
+        type: choice
+        options: [staging, prod]
+        required: true
+      release:
+        description: "Release manifest of Deploiment (releases/<version>.yaml) giving the commits; empty: main's newest commit of each repo"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: Plan and Deploiment diff only (nothing dispatched, tagged or opened)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-all
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: Promote
+    outputs:
+      layer1: ${{ steps.plan.outputs.layer1 }}
+      layer2: ${{ steps.plan.outputs.layer2 }}
+      layer3: ${{ steps.plan.outputs.layer3 }}
+      layer4: ${{ steps.plan.outputs.layer4 }}
+      layer5: ${{ steps.plan.outputs.layer5 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Release manifest
+        if: inputs.release != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/Deploiment
+          path: deploiment
+          sparse-checkout: releases
+          persist-credentials: false
+
+      - name: Token of the promotion app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PK }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          args=(plan --env "$ENVIRONMENT" --out "$RUNNER_TEMP/plan.json" --summary "$RUNNER_TEMP/plan.md")
+          if [ -n "$RELEASE" ]; then
+            case "$RELEASE" in *[!0-9.]*) echo "::error::release must be X.Y.Z"; exit 2;; esac
+            args+=(--manifest "deploiment/releases/$RELEASE.yaml")
+          fi
+          python3 actions/promote/promote-all/promote_all.py "${args[@]}"
+          cat "$RUNNER_TEMP/plan.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: promote-all-plan
+          path: ${{ runner.temp }}/plan.json
+
+  layer1:
+    name: Database (${{ matrix.repo }})
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.plan.outputs.layer1 != '[]' }}
+    runs-on: ubuntu-latest
+    # A prod promotion waits for its approval: the job's longest allowed run.
+    timeout-minutes: 360
+    environment: Promote
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.layer1) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Promote ${{ matrix.repo }}
+        uses: ./actions/promote/promote-all
+        with:
+          environment: ${{ inputs.environment }}
+          repo: ${{ matrix.repo }}
+          sha: ${{ matrix.sha }}
+          app_id: ${{ secrets.PROMOTE_APP_ID }}
+          app_private_key: ${{ secrets.PROMOTE_APP_PK }}
+
+  layer2:
+    name: Authentication (${{ matrix.repo }})
+    needs: [plan, layer1]
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.plan.outputs.layer2 != '[]' }}
+    runs-on: ubuntu-latest
+    # A prod promotion waits for its approval: the job's longest allowed run.
+    timeout-minutes: 360
+    environment: Promote
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.layer2) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Promote ${{ matrix.repo }}
+        uses: ./actions/promote/promote-all
+        with:
+          environment: ${{ inputs.environment }}
+          repo: ${{ matrix.repo }}
+          sha: ${{ matrix.sha }}
+          app_id: ${{ secrets.PROMOTE_APP_ID }}
+          app_private_key: ${{ secrets.PROMOTE_APP_PK }}
+
+  layer3:
+    name: APIs (${{ matrix.repo }})
+    needs: [plan, layer2]
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.plan.outputs.layer3 != '[]' }}
+    runs-on: ubuntu-latest
+    # A prod promotion waits for its approval: the job's longest allowed run.
+    timeout-minutes: 360
+    environment: Promote
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.layer3) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Promote ${{ matrix.repo }}
+        uses: ./actions/promote/promote-all
+        with:
+          environment: ${{ inputs.environment }}
+          repo: ${{ matrix.repo }}
+          sha: ${{ matrix.sha }}
+          app_id: ${{ secrets.PROMOTE_APP_ID }}
+          app_private_key: ${{ secrets.PROMOTE_APP_PK }}
+
+  layer4:
+    name: BFF (${{ matrix.repo }})
+    needs: [plan, layer3]
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.plan.outputs.layer4 != '[]' }}
+    runs-on: ubuntu-latest
+    # A prod promotion waits for its approval: the job's longest allowed run.
+    timeout-minutes: 360
+    environment: Promote
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.layer4) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Promote ${{ matrix.repo }}
+        uses: ./actions/promote/promote-all
+        with:
+          environment: ${{ inputs.environment }}
+          repo: ${{ matrix.repo }}
+          sha: ${{ matrix.sha }}
+          app_id: ${{ secrets.PROMOTE_APP_ID }}
+          app_private_key: ${{ secrets.PROMOTE_APP_PK }}
+
+  layer5:
+    name: Fronts (${{ matrix.repo }})
+    needs: [plan, layer4]
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.plan.outputs.layer5 != '[]' }}
+    runs-on: ubuntu-latest
+    # A prod promotion waits for its approval: the job's longest allowed run.
+    timeout-minutes: 360
+    environment: Promote
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.layer5) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Promote ${{ matrix.repo }}
+        uses: ./actions/promote/promote-all
+        with:
+          environment: ${{ inputs.environment }}
+          repo: ${{ matrix.repo }}
+          sha: ${{ matrix.sha }}
+          app_id: ${{ secrets.PROMOTE_APP_ID }}
+          app_private_key: ${{ secrets.PROMOTE_APP_PK }}
+
+  deploiment:
+    name: Deploiment pull request
+    needs: [plan, layer1, layer2, layer3, layer4, layer5]
+    # A skipped layer (nothing to promote, or a dry run) is fine; a failed one stops here.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: Promote
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: promote-all-plan
+          path: ${{ runner.temp }}
+
+      - name: Token of the promotion app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PK }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout Deploiment
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/Deploiment
+          path: deploiment
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Pin the promoted tags
+        id: pin
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          args=(deploiment --env "$ENVIRONMENT" --plan "$RUNNER_TEMP/plan.json" --dir deploiment --summary "$RUNNER_TEMP/deploiment.md")
+          if [ -n "$RELEASE" ]; then args+=(--manifest "releases/$RELEASE.yaml"); fi
+          python3 actions/promote/promote-all/promote_all.py "${args[@]}"
+          cat "$RUNNER_TEMP/deploiment.md" >> "$GITHUB_STEP_SUMMARY"
+          git -C deploiment diff > "$RUNNER_TEMP/deploiment.patch"
+          { echo; echo '```diff'; cat "$RUNNER_TEMP/deploiment.patch"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Deploiment diff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: promote-all-deploiment
+          path: |
+            ${{ runner.temp }}/deploiment.patch
+            ${{ runner.temp }}/deploiment.md
+
+      - name: Open the Deploiment pull request
+        if: ${{ !inputs.dry_run && steps.pin.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE: ${{ inputs.release }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          branch="promote-all/$ENVIRONMENT-$GITHUB_RUN_ID"
+          title="chore($ENVIRONMENT): promote the platform${RELEASE:+ $RELEASE}"
+          cd deploiment
+          git config user.name "promote-all[bot]"
+          git config user.email "promote-all@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "$title" -m "Promote all: $RUN_URL"
+          git push origin "$branch"
+          body="$(printf 'Mechanical PR (MAIR-1248): tags of the images promoted by %s.\n\n%s\n\n## Personal data\n- [x] No: this PR does not add, change, expose, log, send or delete personal data.\n- [ ] Yes: it does.\n' "$RUN_URL" "$(cat "$RUNNER_TEMP/deploiment.md")")"
+          gh api "repos/mairie360/Deploiment/pulls" -f title="$title" -f head="$branch" -f base=main -f body="$body" --jq .html_url >> "$GITHUB_STEP_SUMMARY"

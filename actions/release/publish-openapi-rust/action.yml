@@ -21,6 +21,11 @@ inputs:
     required: false
     default: ""
     description: "OpenAPI spec already generated (JSON); empty runs `cargo open_api`"
+  # [NOUVEAU] MAIR-1244: a rerun of a pull request's preview finds its version already published.
+  skip_existing:
+    required: false
+    default: "false"
+    description: "'true': do nothing when this version of the package is already published"
 
 runs:
   using: "composite"
@@ -41,6 +46,7 @@ runs:
         PACKAGE_VERSION: ${{ inputs.version }}
         NPM_TOKEN: ${{ inputs.token }}
         DIST_TAG: ${{ inputs.dist_tag }}
+        SKIP_EXISTING: ${{ inputs.skip_existing }}
         REPO_OWNER: ${{ github.repository_owner }}
       run: |
         # [CHANGEMENT] Ajout de 'set -e' pour faire échouer le workflow immédiatement
@@ -96,4 +102,8 @@ runs:
 
         # 7. PUBLICATION : L'étape cruciale
         cd generated
+        if [ "$SKIP_EXISTING" = "true" ] && npm view "@${ORG}/${SAFE_NAME}-openapi@${PACKAGE_VERSION}" version > /dev/null 2>&1; then
+          echo "@${ORG}/${SAFE_NAME}-openapi@${PACKAGE_VERSION} is already published: nothing to do."
+          exit 0
+        fi
         npm publish --access restricted --tag "$DIST_TAG"
