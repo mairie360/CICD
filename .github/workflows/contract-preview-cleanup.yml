@@ -1,0 +1,59 @@
+# [NOUVEAU] MAIR-1244 (epic MAIR-1242): deletes the contract previews of a pull request once it is
+# closed. Called by each producer (APIs, BFF: the repos whose APIs_cicd.yml publishes a
+# `contract_preview`) from a small workflow:
+#
+#   on:
+#     pull_request:
+#       types: [closed]
+#   permissions:
+#     contents: read
+#   jobs:
+#     cleanup:
+#       permissions:
+#         contents: read
+#         packages: write
+#       uses: mairie360/CICD/.github/workflows/contract-preview-cleanup.yml@vX.Y.Z
+#       with:
+#         package_name: <same as cicd.yml>
+#         cicd_version: vX.Y.Z
+name: Contract preview cleanup
+
+on:
+  workflow_call:
+    inputs:
+      package_name:
+        required: true
+        type: string
+        description: "Image base name (the contract package is @<owner>/<package_name>-openapi)"
+      cicd_version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    name: Delete the contract previews
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Delete the previews
+        uses: ./cicd-repo/actions/release/contract-preview-cleanup
+        with:
+          package_name: ${{ inputs.package_name }}
+          pr_number: ${{ github.event.pull_request.number }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}

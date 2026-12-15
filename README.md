@@ -37,6 +37,7 @@ a pull request run must not hold a key it does not need.
 | `ANTHROPIC_REVIEW_API_KEY` | org secret (low-quota Claude key), passed by the callers | the AI reviews: GDPR PR review, GDPR contract proposals, RGAA pre-audit, the GDPR gates of promote-prod |
 | `ANTHROPIC_API_KEY` | secret of the repo's `Prod` environment (deployment branch: `main`) | the release journal, in the `promote` job of `promote-prod.yml` only |
 | `RELEASE_APP_ID`, `RELEASE_APP_PK` | secrets of the repo's `Prod` environment (services) or `Release` environment (libraries), deployment branch `main` | the prod tag of `promote/create-release`; the version bump PR of `back-lib-cicd.yml` |
+| `PROMOTE_APP_ID`, `PROMOTE_APP_PK` | secrets of this repo's `Promote` environment, deployment branch `main` | `promote-all.yml` (MAIR-1243): a GitHub App installed on the service repos and Deploiment with `actions: write`, `contents: write`, `pull_requests: write` |
 
 The environment secrets are read by the job that names the environment, but a reusable workflow
 only sees a secret its caller passes: callers of `promote-prod.yml` (and of `back-lib-cicd.yml`)
@@ -313,6 +314,63 @@ build: contracts are only bumped when the code needs a new route or field), and 
 `${UPSTREAM_TAG:-dev}`, or an existing `X.Y.Z` tag (a `dev-<sha>` tag passes only with the digest
 of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
 pin and a table in the job summary.
+
+### Whole platform in one run (`promote-all.yml`, MAIR-1243)
+
+A manual run of this repo (`gh workflow run promote-all.yml -R mairie360/CICD -f environment=staging
+[-f release=1.2.0] [-f dry_run=true]`) promotes every service of the platform:
+
+1. `plan`: the commit of each repo (the Deploiment release manifest `releases/<release>.yaml`, else
+   main's newest commit with a pipeline) and whether it is already promoted (staging: every image
+   has `staging-<sha7>`; prod: a `v*` tag points at the commit). An up-to-date repo is not
+   dispatched again. The plan is the job summary.
+2. One job per layer, upstreams first, since each gate tests against the upstream images of the
+   stage (MAIR-998): Database | Auth_API | Mairie360_API, Compliance_API | Mairie360_BFF |
+   Login_Web_Service, Mairie360_Web_Service. Each repo's own `promote-staging.yml` /
+   `promote-prod.yml` is dispatched on its commit and awaited: its gates and its Staging / Prod
+   approval are unchanged. A failure stops the next layers.
+3. `deploiment`: **one** Deploiment pull request pinning the promoted tags (staging:
+   `clusters/mairie360/instances/staging/values.yaml`, `staging-<sha7>`; prod:
+   `clusters/_base/prod.yaml`, the released `X.Y.Z`, and the `semver` of the release manifest).
+   Then Deploiment's `Promote` moves the environment branch as before; staging is still synced by
+   hand in Argo CD.
+
+`dry_run` stops after the plan and writes the Deploiment diff (job summary + artifact
+`promote-all-deploiment`): nothing is dispatched, tagged or opened. Contract pins are never bumped
+here (MAIR-998). Script and tests: `actions/promote/promote-all`.
+
+### Contract previews of the pull requests (MAIR-1244)
+
+A pull request of an API or of the BFF (`APIs_cicd.yml`, job `contract_preview`) publishes its
+contract as `@mairie360/<package_name>-openapi@0.0.0-pr-<n>-<sha7>` (dist-tag `pr`): the consumer's
+pull request (BFF, front) pins it and is developed and tested before the producer is merged
+(forks and bots publish nothing). The consumer cannot merge it: `contract_pins` of
+`frontend-cicd.yml` (needed by `release-dev`) fails while a `0.0.0-pr-*` pin remains and names
+its replacement, the `0.0.0-dev-<sha7>` package of the producer's merge commit; `verify-pins`
+already refuses it at prod. The previews are deleted when the pull request closes, by
+`contract-preview-cleanup.yml`, which each producer calls:
+
+```yaml
+# .github/workflows/contract-preview.yml
+name: Contract preview cleanup
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    permissions:
+      contents: read
+      packages: write
+    uses: mairie360/CICD/.github/workflows/contract-preview-cleanup.yml@vX.Y.Z
+    with:
+      package_name: mairie360-api   # same as cicd.yml
+      cicd_version: vX.Y.Z
+```
+
+A front's own contract policy (`scripts/contract-version.mjs`) must accept `0.0.0-pr-<n>-<sha7>`
+for the pin to install.
 
 ### Gates on every main push (`main_gates`)
 
@@ -813,6 +871,16 @@ jobs:
     secrets:
       ANTHROPIC_REVIEW_API_KEY: ${{ secrets.ANTHROPIC_REVIEW_API_KEY }}
 ```
+
+**Mechanical pull requests (MAIR-1248).** A PR whose diff only bumps versions (every changed line
+of `package.json`, `Cargo.toml`, `.cargo/config.toml`, a workflow, a compose file, a Dockerfile or
+`renovate.json`, or Deploiment's `clusters/**/*.yaml` differs from the removed one by versions, commit shas or digests only), refreshes
+lockfiles, or regenerates a front's `contracts/openapi.json` / `contracts/bff.d.ts` with a bumped
+`@<scope>/*-openapi` package passes the checklist without the "Personal data" section, and gets no
+AI review (`tests/gdpr/pr/mechanical.mjs`). The class is decided from the diff, never from a title
+or a label; any other file makes the PR functional, and a functional PR without the section still
+fails. Such a PR needs no ticket, no issue and no reviewer (organization process,
+mairie360/.github).
 
 ## Renovate auto-approval (`auto-approve.yml`)
 

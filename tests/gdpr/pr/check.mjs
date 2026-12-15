@@ -11,10 +11,14 @@ import Anthropic from "@anthropic-ai/sdk";
 import { aiSettings } from "../contract/ai.mjs";
 import { loadCache, reviewPullRequest, saveCache, warning } from "./ai.mjs";
 import { parseAnswer, verdict } from "./checklist.mjs";
+import { classify } from "./mechanical.mjs";
 
 const code = (text) => `\`${text}\``;
 
-export function summary({ parsed, result, ai, warn }) {
+export function summary({ parsed, result, ai, warn, mechanical = null }) {
+  if (mechanical?.mechanical) {
+    return `## GDPR checklist\n\n**✅ Mechanical PR (MAIR-1248): ${mechanical.kinds.join(", ")} only.** It cannot add, expose or log personal data: the "Personal data" section is not required.\n`;
+  }
   const answer = parsed.answer === null ? "not answered" : parsed.answer === "yes" ? "Yes" : "No";
   const lines = ["## GDPR checklist", "", `Personal data: **${answer}**${parsed.answer === "yes" && parsed.inventory ? ` (inventory: ${parsed.inventory})` : ""}.`, ""];
   lines.push(result.ok ? "**✅ The question is answered and followed.**" : "**❌ The checklist is not complete:**", "");
@@ -63,18 +67,23 @@ export async function main(argv, { env = process.env, client = null, log = conso
   }
   const parsed = parseAnswer(readFileSync(bodyFile, "utf8"));
   const changedFiles = readFileSync(changedFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
-  const result = verdict(parsed, { changedFiles, inventoryPath: inventoryPath || null });
+  const diff = readFileSync(diffFile, "utf8");
+  // MAIR-1248: a version bump, a regenerated contract or a lockfile is exempt (decided from the diff).
+  const mechanical = classify({ changedFiles, diff });
+  const result = mechanical.mechanical ? { ok: true, reasons: [] } : verdict(parsed, { changedFiles, inventoryPath: inventoryPath || null });
 
   const settings = aiSettings(env);
   const ai = { ...settings, review: null, cached: false, error: null, truncated: false };
   let warn = null;
-  if (settings.enabled) {
+  if (mechanical.mechanical) {
+    Object.assign(ai, { enabled: false, reason: "mechanical PR" });
+  } else if (settings.enabled) {
     const cache = loadCache(settings.cache);
     const out = await reviewPullRequest({
       client: client ?? new Anthropic(clientOptions(env)),
       model: settings.model,
       inventoryText: readFileSync(inventoryFile, "utf8"),
-      diff: readFileSync(diffFile, "utf8"),
+      diff,
       answer: parsed.answer,
       cache,
       signal: AbortSignal.timeout(deadlineMs),
@@ -88,9 +97,9 @@ export async function main(argv, { env = process.env, client = null, log = conso
   }
 
   mkdirSync(reportDir, { recursive: true });
-  const text = summary({ parsed, result, ai, warn });
+  const text = summary({ parsed, result, ai, warn, mechanical });
   writeFileSync(join(reportDir, "summary.md"), text);
-  writeFileSync(join(reportDir, "report.json"), `${JSON.stringify({ answer: parsed.answer, inventory: parsed.inventory, ok: result.ok, reasons: result.reasons, ai: { model: ai.model, enabled: ai.enabled, cached: ai.cached, review: ai.review, error: ai.error }, warning: warn }, null, 2)}\n`);
+  writeFileSync(join(reportDir, "report.json"), `${JSON.stringify({ answer: parsed.answer, inventory: parsed.inventory, mechanical: mechanical.mechanical ? mechanical.kinds : null, ok: result.ok, reasons: result.reasons, ai: { model: ai.model, enabled: ai.enabled, cached: ai.cached, review: ai.review, error: ai.error }, warning: warn }, null, 2)}\n`);
   if (warn) annotate(`::warning title=GDPR checklist::${warn}`);
   for (const reason of result.reasons) annotate(`::error title=GDPR checklist::${reason}`);
   log(text);
