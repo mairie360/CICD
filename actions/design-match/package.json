@@ -1,0 +1,17 @@
+{
+  "name": "@mairie360/cicd-design-match",
+  "private": true,
+  "description": "Visual comparison of a front with the frames of its artifact (MAIR-1390). Run from cicd-repo/actions/design-match.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "pixelmatch": "7.1.0",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0"
+  }
+}

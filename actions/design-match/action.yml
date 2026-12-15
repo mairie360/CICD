@@ -1,0 +1,170 @@
+name: "Design match (front against its artifact)"
+description: >-
+  MAIR-1390: compares the rendering of a front with the frames of its artifact. Builds and starts the
+  front with its simulated server (commands of the plan), serves the versioned copy of the artifact, and
+  in the pinned Playwright image (runner-image) captures every frame of the artifact (its own
+  maquette/driver.js replays it) and the front in the same state (plan), compares the pixels, measures the
+  texts and their computed style, writes the job summary and uploads the images. `informative` never fails;
+  `blocking` fails above the thresholds. Contract of the artifact and of the plan: README.md.
+
+inputs:
+  plan:
+    description: "Plan of the caller's repository (design-match.json), relative to working_directory"
+    required: false
+    default: "design-match/design-match.json"
+  working_directory:
+    description: "Root of the front in the workspace"
+    required: false
+    default: "."
+  mode:
+    description: "`informative` (never fails) or `blocking` (fails above a threshold or on a frame in error)"
+    required: false
+    default: "informative"
+  max_pixel_ratio:
+    description: "Highest share of differing pixels allowed per frame (0 to 1)"
+    required: false
+    default: "0.02"
+  max_text_mismatches:
+    description: "Highest number of texts whose computed style differs, per frame"
+    required: false
+    default: "0"
+  frames:
+    description: "Comma-separated frame ids to compare (empty: every frame of the artifact)"
+    required: false
+    default: ""
+  node_version:
+    description: "Node version of the front's build"
+    required: false
+    default: "24"
+  node_auth_token:
+    description: "Token for the GitHub Packages registry (the caller passes secrets.GITHUB_TOKEN)"
+    required: true
+  lib_tarball:
+    description: >-
+      Packed @mairie360/lib-components (npm pack) installed over the front's pinned version before the
+      build: the lib variant (front-libs-cicd.yml) mounts the lib of its pull request this way
+    required: false
+    default: ""
+  artifact_name:
+    description: "Name of the uploaded results artifact"
+    required: false
+    default: "design-match"
+
+outputs:
+  exit_code:
+    description: "0 pass, 1 over the thresholds (blocking), 2 invalid plan or artifact"
+    value: ${{ steps.compare.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      with:
+        node-version: ${{ inputs.node_version }}
+        registry-url: https://npm.pkg.github.com/
+        scope: '@mairie360'
+
+    - name: Read the plan
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        PLAN: ${{ inputs.plan }}
+      run: |
+        test -f "$PLAN" || { echo "::error::design-match: plan $PLAN is missing"; exit 2; }
+        server=$(jq -c '.server // {}' "$PLAN")
+        {
+          echo "install=$(jq -r '.install // "npm ci"' <<<"$server")"
+          echo "build=$(jq -r '.build // "npm run build"' <<<"$server")"
+          echo "start=$(jq -r '.start // empty' <<<"$server")"
+          echo "ready=$(jq -r '.ready // empty' <<<"$server")"
+          echo "name=$(jq -r '.artifactName // empty' "$PLAN")"
+        } >> "$GITHUB_OUTPUT"
+        jq -e '.server.start and .server.ready' "$PLAN" >/dev/null || { echo "::error::design-match: plan.server.start and plan.server.ready are required"; exit 2; }
+
+    - name: Install the front
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        NODE_AUTH_TOKEN: ${{ inputs.node_auth_token }}
+        INSTALL: ${{ steps.plan.outputs.install }}
+        LIB_TARBALL: ${{ inputs.lib_tarball }}
+      run: |
+        bash -c "$INSTALL"
+        if [ -n "$LIB_TARBALL" ]; then
+          npm install --no-save --no-package-lock --no-audit --no-fund "$LIB_TARBALL"
+          echo "design-match: front built with $(node -p "require('@mairie360/lib-components/package.json').version") from $LIB_TARBALL"
+        fi
+
+    - name: Build the front
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        NODE_AUTH_TOKEN: ${{ inputs.node_auth_token }}
+        BUILD: ${{ steps.plan.outputs.build }}
+        NEXT_TELEMETRY_DISABLED: "1"
+      run: bash -c "$BUILD"
+
+    - name: Start the front and its simulated server
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        START: ${{ steps.plan.outputs.start }}
+        READY: ${{ steps.plan.outputs.ready }}
+        NEXT_TELEMETRY_DISABLED: "1"
+        TZ: Europe/Paris
+      run: |
+        nohup bash -c "$START" > "$RUNNER_TEMP/design-match-server.log" 2>&1 &
+        for _ in $(seq 1 120); do
+          if curl --silent --fail --max-time 2 --output /dev/null "$READY"; then echo "design-match: $READY answers"; exit 0; fi
+          sleep 2
+        done
+        echo "::error::design-match: $READY never answered"
+        tail -n 100 "$RUNNER_TEMP/design-match-server.log"
+        exit 1
+
+    - name: Compare the frames
+      id: compare
+      shell: bash
+      env:
+        WORK: ${{ inputs.working_directory }}
+        PLAN: ${{ inputs.plan }}
+        MODE: ${{ inputs.mode }}
+        MAX_PIXEL_RATIO: ${{ inputs.max_pixel_ratio }}
+        MAX_TEXT_MISMATCHES: ${{ inputs.max_text_mismatches }}
+        FRAMES: ${{ inputs.frames }}
+        ARTIFACT_NAME: ${{ steps.plan.outputs.name }}
+      run: |
+        out="$RUNNER_TEMP/design-match"
+        mkdir -p "$out"
+        image=$(cat "$GITHUB_ACTION_PATH/runner-image")
+        set +e
+        # The front listens on the runner: the container shares its network. Same image, same fonts:
+        # two runs on the same commit give the same images.
+        docker run --rm --network host --user "$(id -u):$(id -g)" \
+          -v "$GITHUB_ACTION_PATH:/engine:ro" -v "$(realpath "$WORK"):/work:ro" -v "$out:/out" \
+          -e DESIGN_MATCH_PLAN="$PLAN" -e TZ=Europe/Paris \
+          "$image" /engine/run.sh --mode "$MODE" --max-pixel-ratio "$MAX_PIXEL_RATIO" \
+          --max-text-mismatches "$MAX_TEXT_MISMATCHES" --frames "$FRAMES" --artifact-name "$ARTIFACT_NAME"
+        code=$?
+        set -e
+        echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+        [ -f "$out/summary.md" ] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$code" -eq 2 ]; then echo "::error::design-match: invalid plan or artifact"; exit 2; fi
+        if [ "$code" -ne 0 ] && [ "$MODE" = "blocking" ]; then echo "::error::design-match: frames over the thresholds"; exit 1; fi
+        if [ "$code" -ne 0 ]; then echo "::warning::design-match: frames over the thresholds (informative mode)"; fi
+        exit 0
+
+    - name: Upload the images and measures
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: ${{ runner.temp }}/design-match/
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Dump the front's log
+      if: failure()
+      shell: bash
+      run: tail -n 200 "$RUNNER_TEMP/design-match-server.log" || true

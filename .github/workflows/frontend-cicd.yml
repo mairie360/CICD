@@ -35,6 +35,27 @@ on:
         type: boolean
         default: false
         description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
+      # [NOUVEAU] MAIR-1390: comparison of the front's rendering with the frames of its artifact.
+      design_match_plan:
+        required: false
+        type: string
+        default: ""
+        description: "Plan of the design match (e.g. design-match/design-match.json); empty: no comparison"
+      design_match_mode:
+        required: false
+        type: string
+        default: "informative"
+        description: "`informative` (never fails, until MAIR-1376 aligns the fronts) or `blocking`"
+      design_match_max_pixel_ratio:
+        required: false
+        type: string
+        default: "0.02"
+        description: "Highest share of differing pixels allowed per frame, in blocking mode"
+      design_match_max_text_mismatches:
+        required: false
+        type: number
+        default: 0
+        description: "Highest number of texts whose computed style differs, per frame, in blocking mode"
     secrets:
       ANTHROPIC_API_KEY:
         required: false
@@ -341,6 +362,36 @@ jobs:
       cicd_version: ${{ inputs.cicd_version }}
       image_ref: ${{ needs.release-dev.outputs.image }}@${{ needs.release-dev.outputs.digest }}
 
+  # [NOUVEAU] MAIR-1390: the front of the run (production build) and its simulated server against the
+  # frames of its artifact (versioned copy in the repository). Every event: a pull request that changes a
+  # screen shows, per frame, the pixel gap and the texts in gap in its summary.
+  design_match:
+    name: Design match (artifact frames)
+    if: inputs.design_match_plan != ''
+    needs: dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions/design-match
+
+      - name: Compare with the artifact
+        uses: ./cicd-repo/actions/design-match
+        with:
+          plan: ${{ inputs.design_match_plan }}
+          mode: ${{ inputs.design_match_mode }}
+          max_pixel_ratio: ${{ inputs.design_match_max_pixel_ratio }}
+          max_text_mismatches: ${{ inputs.design_match_max_text_mismatches }}
+          node_version: ${{ inputs.node_version }}
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
@@ -355,6 +406,7 @@ jobs:
       - dev_version
       - release-dev
       - main_gates
+      - design_match
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools

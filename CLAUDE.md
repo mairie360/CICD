@@ -297,6 +297,22 @@ Standalone module, no import from `tests/a11y` (the RGPD and RGAA stacks stay se
 needs a browser (`GDPR_E2E=1` in the pinned Playwright image `privacy/runner-image`, `gdpr` job of
 `lint.yml`). Wiring it into the RGAA engine is a follow-up once both stacks are merged.
 
+## Design match (`actions/design-match/`, MAIR-1390, epic MAIR-1386)
+
+Compares a front with the mockup frames of its artifact (contract, plan format and decisions: `actions/design-match/README.md`).
+The artifact's files are a versioned copy in the front's repository (artifacts are private on claude.ai, the CI cannot
+fetch them); the engine serves it, lets the artifact's own `maquette/driver.js` replay each frame (`window.name =
+m360-frame:<id>`, `resize` / `ready` messages; reference copy in `reference/`), puts the front in the same state from the
+plan (`design-match/design-match.json` of the front: scenario of its simulated server, cookies, steps of the driver's grammar
+replayed by `page-runtime.js`), captures both in the pinned Playwright image (`runner-image`, the RGAA one), compares pixels
+(`pixelmatch`, no scaling) and the computed style of the texts (per `data-m360-component`) and the `--mairie-*` variables, and
+writes the summary + `design-match` artifact. `informative` never fails, `blocking` fails over `max_pixel_ratio` /
+`max_text_mismatches` or on a frame in error. Wiring: `design_match` job of `frontend-cicd.yml` (`design_match_plan` input,
+every event) and of `front-libs-cicd.yml` (`design_match_front`: the lib of the run packed and installed in the front; the job
+first runs the lib's `scripts/check-standalone-stylesheet.mjs` in the same image). The `package` job of `front-libs-cicd.yml`
+attaches `dist/styles.css` to the lib's GitHub release (MAIR-1387: the file artifacts load). Tests: `npm test` in
+`actions/design-match` and an end-to-end run (twice, same result) in the runner image (`design-match` job of `lint.yml`).
+
 ## Node version drift
 
 No shared Node input. `cicd.yml`, the library actions (`actions/*/bffs-lib`, `actions/*/front-lib`, used by `bffs-lib-cicd.yml` / `front-libs-cicd.yml`) and the release actions that run Node (`semantic-tag`, `publish-openapi-*`) pin `24`; `BFFs-cicd.yml` and `frontend-cicd.yml` now default to `24` too. When adding a workflow, prefer `24` unless the stack needs otherwise.
@@ -324,6 +340,7 @@ actions/
   security/semgrep, security/gitleaks   cross-stack SAST / secret scan (security_sast job of every workflow but the fronts')
   security/semgrep-pypi, security/gitleaks-binary   same scans from the hash-checked Semgrep wheel / Gitleaks release binary, no Docker Hub pull (fronts, frontend-dev-exception.yml, lint.yml)
   performance/<stack>    load / bench test                                        apis bffs fronts (k6) db (schema bench)
+  design-match           a front against the frames of its artifact (MAIR-1390): frontend-cicd.yml, front-libs-cicd.yml (lib variant)
   performance/memory     memory_watch.py + run.sh of the k6 gates: not an action, run by apis / bffs / fronts
   e2e/<stack>            Playwright user journeys on the front's docker-compose-e2e.yml stack (promote-prod gate, MAIR-602)   fronts
   release/               contract-preview-cleanup (MAIR-1244), docker-release, semantic-tag, publish-openapi-rust, publish-openapi-typescript, promote-openapi, prune-prerelease-tags (MAIR-1270), release-folder, release-journal, accessibility-section, docker-manual-build,
