@@ -300,7 +300,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: releasee
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment_last.outputs.page_url }}
     permissions:
       contents: read
       pages: write
@@ -341,9 +341,33 @@ jobs:
           path: storybook-static
           retention-days: 1 # [CHANGEMENT] Ajout d'une rétention courte pour nettoyer rapidement l'artefact GitHub Pages
 
+      # [CHANGEMENT] deploy-pages looks the artifact up a second after its upload, before the run's
+      # artifact list shows it ("No artifacts named github-pages were found"): about one main run in
+      # two failed so. A re-run of the job cannot help (two github-pages artifacts in the run), so the
+      # deployment is tried again in the same job, after a pause, with the artifact uploaded once.
       - name: Deploy to GitHub Pages
         if: steps.check_src.outputs.changed == 'true'
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Wait before retrying the deployment
+        if: steps.check_src.outputs.changed == 'true' && steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages (second try)
+        if: steps.check_src.outputs.changed == 'true' && steps.deployment.outcome == 'failure'
+        id: deployment_retry
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Wait before the last deployment try
+        if: steps.check_src.outputs.changed == 'true' && steps.deployment.outcome == 'failure' && steps.deployment_retry.outcome == 'failure'
+        run: sleep 90
+
+      - name: Deploy to GitHub Pages (last try)
+        if: steps.check_src.outputs.changed == 'true' && steps.deployment.outcome == 'failure' && steps.deployment_retry.outcome == 'failure'
+        id: deployment_last
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
 
   package:
