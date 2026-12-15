@@ -256,11 +256,46 @@ jobs:
             exit 1
           fi
 
+  # [NOUVEAU] MAIR-1270: the version of the dev image and contract, `X.Y.Z-dev.N`: the version
+  # semantic-release computes for the commit from the last `v*` tag (a patch when nothing calls for a
+  # release), N the first-parent commits of main since that tag. Computed once here, then carried by
+  # the tags up to prod (`X.Y.Z-rc.N`, `X.Y.Z`). Its own job: semantic-release checks that it could
+  # push (`contents: write`), which release-dev (it builds the repo's code) must not hold.
+  dev_version:
+    name: Dev version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.dev_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Compute the dev version
+        id: next
+        uses: ./cicd-repo/actions/promote/next-version
+        with:
+          sha: ${{ github.sha }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
   release-dev:
     if: github.ref == 'refs/heads/main'
     # `build` explicitly: `unit_test` does not need it, and this job reads its `openapi-spec`
     # artifact (MAIR-999).
-    needs: [unit_test, build]
+    needs: [dev_version, unit_test, build]
     # [CHANGEMENT] MAIR-416: no `environment: Dev`, so no approval gate: every commit on main
     # is released to dev right away. Staging and prod are promote-staging.yml / promote-prod.yml
     # (MAIR-494), manual runs that retag this image.
@@ -269,12 +304,11 @@ jobs:
       contents: read
       packages: write
       id-token: write  # [NOUVEAU] MAIR-416: cosign keyless signature
-    # [NOUVEAU] Exposed so the test jobs below run against the exact `dev-<sha_tag>`
-    # image built here (same shape as BFFs-cicd.yml), and so the promotions check that
-    # they promote this very digest.
+    # [NOUVEAU] Exposed so the gate jobs below run against the exact digest built here (same
+    # shape as BFFs-cicd.yml), tagged `X.Y.Z-dev.N` (MAIR-1270).
     outputs:
       image: ${{ steps.release.outputs.primary_image }}
-      sha_tag: ${{ steps.release.outputs.sha_tag }}
+      version: ${{ steps.release.outputs.version }}
       digest: ${{ steps.release.outputs.digest }}
     steps:
       - name: Checkout repository
@@ -295,23 +329,25 @@ jobs:
           ref: ${{ inputs.cicd_version }}
           path: cicd-repo
 
-      # [CHANGEMENT] Single build + push dev-<sha>, SBOM/provenance, Trivy scan, cosign
+      # [CHANGEMENT] Single build + push X.Y.Z-dev.N (MAIR-1270), SBOM/provenance, Trivy scan, cosign
       # signature, then the `dev` tag: all in the shared `docker-release` action (MAIR-416).
       - name: Build & Push image (Dev)
         id: release
         uses: ./cicd-repo/actions/release/docker-release
         with:
           stage: dev
+          version: ${{ needs.dev_version.outputs.version }}
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           scan_fail_on_findings: ${{ inputs.image_scan_fail_on_findings }}
 
+      # [CHANGEMENT] MAIR-1270: X.Y.Z-dev.N, the version of the image (was 0.0.0-dev-<sha7>).
       - name: Publish OpenAPI
         uses: ./cicd-repo/actions/release/publish-openapi-rust
         with:
           package_name: ${{ inputs.package_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: 0.0.0-dev-${{ steps.release.outputs.sha_tag }}
+          version: ${{ needs.dev_version.outputs.version }}
           dist_tag: dev
           spec_file: ${{ runner.temp }}/openapi/openapi.json
 
@@ -329,7 +365,7 @@ jobs:
     with:
       stack: ${{ inputs.gates_stack }}
       cicd_version: ${{ inputs.cicd_version }}
-      image_ref: ${{ needs.release-dev.outputs.image }}:dev-${{ needs.release-dev.outputs.sha_tag }}
+      image_ref: ${{ needs.release-dev.outputs.image }}@${{ needs.release-dev.outputs.digest }}
 
   # [NOUVEAU] MAIR-1244 (epic MAIR-1242): the contract of a pull request is published as a
   # preview, `0.0.0-pr-<n>-<sha7>` under the `pr` dist-tag, so that the consumer's pull request (BFF,
@@ -436,6 +472,7 @@ jobs:
       - unit_test_crates
       - unit_test_crate
       - unit_test
+      - dev_version
       - release-dev
       - main_gates
       - gdpr_contract

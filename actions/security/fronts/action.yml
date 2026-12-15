@@ -10,7 +10,7 @@ inputs:
     required: true
   target_image:
     description: >-
-      Published image to test (`<image>:dev-<sha_tag>` on main, MAIR-516); empty on pull
+      Published image to test (`<image>@<digest>` on main, MAIR-516, MAIR-1270); empty on pull
       requests, where the consumer's script builds the image locally
     required: false
     default: ""

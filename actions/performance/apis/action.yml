@@ -2,14 +2,14 @@ name: "Performance tests (APIs)"
 description: >-
   k6 load test of a Rust API through the consumer's `performance_test.sh`, with the OpenAPI coverage
   gate (`tests/k6/coverage.js`) (`performance_isolated` job of APIs_cicd.yml). Runs against the
-  published `dev-<sha_tag>` image given in `image_ref`. The caller logs in to GHCR first, bounds
+  published image given by digest in `image_ref`. The caller logs in to GHCR first, bounds
   it with its job timeout (60 min since MAIR-1391, no step timeout: one pass per module of the
   single business API) and dumps the container logs on failure
   (`integration/container-logs`).
 
 inputs:
   image_ref:
-    description: "Image under test, `<image>:dev-<sha_tag>` from the release-dev outputs (exported as IMAGE_REF)"
+    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF)"
     required: true
   memory_budget_mib:
     description: >-

@@ -5,17 +5,19 @@ MAIR-492). The gates between two environments go here too, one sub-folder per ch
 the other types (`actions/<type>/<stack>`).
 
 - `resolve/`: picks the promoted commit (`sha` input, else main's newest eligible one) and refuses
-  it unless it is on the previous environment: `dev-<sha>` released by a green main run for
-  staging, `staging-<sha>` for prod. Outputs the full sha, the short tag, the image and the
-  digest(s) the promotion must re-tag. Tests: `python3 -m unittest discover -s actions/promote/resolve/tests`.
+  it unless it is on the previous environment: its `X.Y.Z-dev.N` image released by a green main run
+  for staging, its `X.Y.Z-rc.N` image for prod (MAIR-1270: found through the image's revision
+  label, `actions/lib/`). Outputs the full sha, the image, the digest(s) the promotion must re-tag
+  and the versions of the commit (`source_version`, `dev_version`, `rc_version`). Tests: `python3 -m unittest discover -s actions/promote/resolve/tests`.
 - `verify-pins/` (MAIR-1005): step of promote-prod's `resolve` job; refuses the commit unless every
   `@mairie360/*` package of its `package.json` is an exact published version (release or dev / staging
   build) and every upstream `ghcr.io/mairie360/*` image of its test stacks (`docker-compose-*.yml`)
   uses `${UPSTREAM_TAG:-dev}` (MAIR-998) or an existing `X.Y.Z` tag. `mode: report` only warns. Tests:
   `python3 -m unittest discover -s actions/promote/verify-pins/tests`.
 - `next-version/`: semantic-release dry run on a commit that may be behind main's tip (local bare
-  mirror + `url.<mirror>.insteadOf`), for the version and notes promote-prod releases.
-
+  mirror + `url.<mirror>.insteadOf`), for the version and notes promote-prod releases. Also outputs the dev version of the commit, `X.Y.Z-dev.N`
+  (`dev_version`, `target_version`, `count`), which the `dev_version` job of the stack workflows
+  computes once (MAIR-1270).
 - `create-release/`: tags the promoted commit `v<version>` with `git push` and a token of the
   release app (`contents` + `workflows` write: GitHub refuses the ref to any token without
   `workflows` when the commit's workflows differ from main's), then creates the GitHub release on

@@ -64,8 +64,9 @@ def producer_state(name, number, call):
     except Exception as error:  # the advice is a help, never the verdict
         return repo, 'producer {}#{} unreadable ({}): pin its `dev` package once it is merged'.format(repo, number, error)
     if pull.get('merged_at') and pull.get('merge_commit_sha'):
-        return repo, 'producer {}#{} is merged: pin `0.0.0-dev-{}` (its release-dev package)'.format(
-            repo, number, pull['merge_commit_sha'][:7])
+        # MAIR-1270: a producer on CICD v6 publishes `X.Y.Z-dev.N` instead, built from the same commit.
+        return repo, ('producer {}#{} is merged: pin `0.0.0-dev-{}` (its release-dev package; '
+                      '`X.Y.Z-dev.N` once the producer runs CICD v6)').format(repo, number, pull['merge_commit_sha'][:7])
     if pull.get('state') == 'closed':
         return repo, 'producer {}#{} was closed without merge: its preview is deleted, go back to a `dev` version'.format(repo, number)
     return repo, 'producer {}#{} is not merged yet: merge it first, then pin its `dev` package'.format(repo, number)

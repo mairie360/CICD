@@ -279,10 +279,45 @@ jobs:
   # DEV : l'image est construite UNE SEULE FOIS ici.
   # promote-staging.yml / promote-prod.yml add tags to the same image, without a rebuild.
   # ==========================================================================
+  # [NOUVEAU] MAIR-1270: the version of the dev image and contract, `X.Y.Z-dev.N`: the version
+  # semantic-release computes for the commit from the last `v*` tag (a patch when nothing calls for a
+  # release), N the first-parent commits of main since that tag. Computed once here, then carried by
+  # the tags up to prod (`X.Y.Z-rc.N`, `X.Y.Z`). Its own job: semantic-release checks that it could
+  # push (`contents: write`), which release-dev (it builds the repo's code) must not hold.
+  dev_version:
+    name: Dev version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.dev_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Compute the dev version
+        id: next
+        uses: ./cicd-repo/actions/promote/next-version
+        with:
+          sha: ${{ github.sha }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
   release-dev:
     name: Release Dev
     if: github.ref == 'refs/heads/main'
-    needs: [build, test]
+    needs: [dev_version, build, test]
     runs-on: ubuntu-latest
     # [CHANGEMENT] MAIR-416: no `environment: Dev`, so no approval gate: every commit on main
     # is released to dev right away. Staging and prod are promote-staging.yml / promote-prod.yml
@@ -297,7 +332,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       image: ${{ steps.release.outputs.primary_image }}
-      sha_tag: ${{ steps.release.outputs.sha_tag }}
+      version: ${{ steps.release.outputs.version }}
       digest: ${{ steps.release.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -341,6 +376,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           stage: dev
+          version: ${{ needs.dev_version.outputs.version }}
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           build_secret_files: |
@@ -364,7 +400,7 @@ jobs:
         with:
           package_name: ${{ inputs.package_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: 0.0.0-dev.${{ github.sha }}
+          version: ${{ needs.dev_version.outputs.version }}
           dist_tag: dev
           spec_file: ./openapi-spec.json
 
@@ -415,6 +451,7 @@ jobs:
       - security_sast
       - build
       - test
+      - dev_version
       - release-dev
       - gdpr_contract
     runs-on: ubuntu-latest

@@ -3,7 +3,7 @@ description: >-
   Integration tests of a BFF through the consumer's `integration_test.sh` (`integration_tests` job
   of promote-staging.yml, MAIR-262): the script starts `docker-compose-integration.yml` (the BFF
   under test plus the upstream API images it needs) and replays the repo's newman collection,
-  whose exit code (`--bail`) is the verdict. Runs against the published `dev-<sha_tag>` image given
+  whose exit code (`--bail`) is the verdict. Runs against the published image (by digest) given
   in `image_ref`. The newman junit report (`newman-reports/newman.xml`) is summarized in the job
   summary and uploaded as an artifact, whatever the outcome. The caller keeps the container log
   dump on failure (`integration/container-logs`); no step timeout: the BFF stacks pull several
@@ -11,7 +11,7 @@ description: >-
 
 inputs:
   image_ref:
-    description: "Image under test, `<image>:dev-<sha_tag>` from the resolve outputs (exported as IMAGE_REF)"
+    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF)"
     required: true
   npm_scope:
     description: "npm scope hosted on GitHub Packages (the workflow input npm_scope)"
@@ -50,7 +50,7 @@ runs:
           '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' \
           > .npmrc
 
-    # IMAGE_REF is the exact dev-<sha_tag> tag of the promoted commit (never a mobile tag), so
+    # IMAGE_REF is the digest of the promoted commit (never a mobile tag), so
     # the stack tests the published image instead of rebuilding from development.Dockerfile.
     - name: Run integration tests via Docker Compose
       shell: bash
@@ -73,7 +73,7 @@ runs:
         SCRIPT: ${{ github.action_path }}/newman_summary.py
       run: python3 -I "$SCRIPT" newman-reports/newman.xml >> "$GITHUB_STEP_SUMMARY"
 
-    # Artifact named after the image base name (`ghcr.io/mairie360/bff-user:dev-abc1234` ->
+    # Artifact named after the image base name (`ghcr.io/mairie360/bff-user@sha256:…` ->
     # `newman-report-bff-user`), which is the consumer's package_name.
     - name: Name the newman report artifact
       if: always()

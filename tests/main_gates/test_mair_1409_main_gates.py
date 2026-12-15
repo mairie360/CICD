@@ -37,7 +37,7 @@ class CallerTest(unittest.TestCase):
             self.assertEqual(job['uses'], './.github/workflows/main-gates.yml', name)
             self.assertEqual(job['with']['stack'], stack, name)
             self.assertEqual(job['with']['image_ref'],
-                             '${{ needs.release-dev.outputs.image }}:dev-${{ needs.release-dev.outputs.sha_tag }}', name)
+                             '${{ needs.release-dev.outputs.image }}@${{ needs.release-dev.outputs.digest }}', name)
 
     def test_the_gates_do_not_delay_the_dev_release_and_their_failure_is_notified(self):
         for name in CALLERS:
