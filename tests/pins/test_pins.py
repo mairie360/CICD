@@ -115,6 +115,74 @@ STACK_WORKFLOWS = sorted(
 )
 
 
+MAIN_GATE = re.compile(r"""^(github\.ref\s*==\s*['"]refs/heads/main['"]|['"]refs/heads/main['"]\s*==\s*github\.ref)$""")
+
+
+def top_level_parts(expression, operator):
+    """The operands of `operator` outside any parentheses or quotes."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(expression):
+        char = expression[i]
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and expression.startswith(operator, i):
+            parts.append(expression[start:i])
+            start = i + len(operator)
+            i = start
+            continue
+        i += 1
+    parts.append(expression[start:])
+    return [part.strip() for part in parts]
+
+
+def encloses(expression):
+    """Whether the first parenthesis closes on the last character."""
+    depth = 0
+    for i, char in enumerate(expression):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0:
+            return i == len(expression) - 1
+    return False
+
+
+def requires_main(condition):
+    """Whether a job condition can only be true on main: `github.ref == 'refs/heads/main'` is one
+    of its top-level `&&` operands and no top-level `||` offers another way in."""
+    expression = str(condition or "").strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2].strip()
+    while expression.startswith("(") and expression.endswith(")") and encloses(expression):
+        expression = expression[1:-1].strip()
+    if len(top_level_parts(expression, "||")) > 1:
+        return False
+    return any(MAIN_GATE.match(part) for part in top_level_parts(expression, "&&"))
+
+
+class RequiresMainTest(unittest.TestCase):
+    """MAIR-1304: the gate check reads the condition, not a substring of it."""
+
+    def test_mair_1304_an_equality_gate_requires_main(self):
+        self.assertTrue(requires_main("github.ref == 'refs/heads/main'"))
+        self.assertTrue(requires_main("${{ github.ref == 'refs/heads/main' }}"))
+        self.assertTrue(requires_main("always() && github.ref == 'refs/heads/main' && !inputs.dry_run"))
+        self.assertTrue(requires_main("github.ref == 'refs/heads/main' && (needs.a.result == 'success' || needs.a.result == 'skipped')"))
+
+    def test_mair_1304_a_negated_or_bypassed_gate_does_not(self):
+        self.assertFalse(requires_main("github.ref != 'refs/heads/main'"))
+        self.assertFalse(requires_main("!(github.ref == 'refs/heads/main')"))
+        self.assertFalse(requires_main("github.ref == 'refs/heads/main' || github.event_name == 'pull_request'"))
+        self.assertFalse(requires_main("contains(github.ref, 'refs/heads/main')"))
+        self.assertFalse(requires_main("(github.ref == 'refs/heads/main') || (inputs.force)"))
+        self.assertFalse(requires_main(""))
+        self.assertTrue(requires_main("(github.ref == 'refs/heads/main')"))
+
+
 class ReusableWorkflowPermissionsTest(unittest.TestCase):
     """MAIR-1304: a job of a stack workflow never inherits the caller's write scopes."""
 
@@ -136,4 +204,4 @@ class ReusableWorkflowPermissionsTest(unittest.TestCase):
                 if not writes:
                     continue
                 with self.subTest(workflow=path.name, job=name):
-                    self.assertIn("refs/heads/main", str(job.get("if", "")), f"{writes} granted to a job that also runs on pull requests")
+                    self.assertTrue(requires_main(job.get("if")), f"{writes} granted to a job that also runs off main")
