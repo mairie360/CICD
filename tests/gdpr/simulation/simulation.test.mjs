@@ -446,3 +446,23 @@ tables:
     console.error = error;
   }
 });
+
+test("MAIR-1287 a __Host- or __Secure- session cookie is added Secure, any other name as before", async () => {
+  const { browsePersona } = await import("./browse.mjs");
+  let added = null;
+  const section = {
+    target: "http://localhost:5000",
+    cookies: { "__Host-accessToken": "{{env.ADMIN_JWT}}", "__Secure-refreshToken": "refresh", accessToken: "plain" },
+    pages: [{ name: "home", path: "/", expect: [200] }],
+  };
+  await browsePersona(section, {
+    browser: "fake-browser", persona: "p1", context: { env: { ADMIN_JWT: "jwt" } },
+    recordPage: async (browser, url, { cookies }) => {
+      added = cookies;
+      return { status: 200, url, requests: [], set_cookies: [], js_cookies: [], legal: null, console: [], storage: [] };
+    },
+  });
+  assert.deepEqual(added.map((c) => [c.name, c.value, c.secure === true]), [
+    ["__Host-accessToken", "jwt", true], ["__Secure-refreshToken", "refresh", true], ["accessToken", "plain", false],
+  ]);
+});

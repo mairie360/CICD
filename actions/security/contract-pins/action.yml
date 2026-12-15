@@ -1,0 +1,21 @@
+name: "Contract pins"
+description: >-
+  MAIR-1244: fails while package.json pins a contract preview (`0.0.0-pr-<n>-<sha7>`, published by
+  a producer's pull request) and says which `dev` package replaces it. Run on every event of the
+  consumers, so that the check blocks the merge of such a pin. The caller checks the repo out and
+  `mairie360/CICD` into `cicd-repo/`.
+
+inputs:
+  github_token:
+    description: "Token reading the producers' pull requests (advice only)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the contract pins
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+      run: python3 "$GITHUB_ACTION_PATH/contract_pins.py" --package package.json --summary "$GITHUB_STEP_SUMMARY"

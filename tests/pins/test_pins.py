@@ -107,3 +107,140 @@ class ThirdPartyActionsPinnedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+STACK_WORKFLOWS = sorted(
+    path for path in WORKFLOWS.glob("*.yml")
+    if path.name.endswith("cicd.yml") and "workflow_call" in path.read_text(encoding="utf-8")
+)
+
+
+MAIN_GATE = re.compile(r"""^(github\.ref\s*==\s*['"]refs/heads/main['"]|['"]refs/heads/main['"]\s*==\s*github\.ref)$""")
+
+
+def top_level_parts(expression, operator):
+    """The operands of `operator` outside any parentheses or quotes."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(expression):
+        char = expression[i]
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and expression.startswith(operator, i):
+            parts.append(expression[start:i])
+            start = i + len(operator)
+            i = start
+            continue
+        i += 1
+    parts.append(expression[start:])
+    return [part.strip() for part in parts]
+
+
+def encloses(expression):
+    """Whether the first parenthesis closes on the last character."""
+    depth = 0
+    for i, char in enumerate(expression):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0:
+            return i == len(expression) - 1
+    return False
+
+
+def requires_main(condition):
+    """Whether a job condition can only be true on main: `github.ref == 'refs/heads/main'` is one
+    of its top-level `&&` operands and no top-level `||` offers another way in."""
+    expression = str(condition or "").strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2].strip()
+    while expression.startswith("(") and expression.endswith(")") and encloses(expression):
+        expression = expression[1:-1].strip()
+    if len(top_level_parts(expression, "||")) > 1:
+        return False
+    return any(MAIN_GATE.match(part) for part in top_level_parts(expression, "&&"))
+
+
+# MAIR-1244 x MAIR-1304: the only jobs given a write scope off main, with the exact scopes they get.
+# Each one must be limited to the pull requests of the repository itself (never a fork) opened by
+# a person (never a bot): the contract previews are published before the merge on purpose.
+PULL_REQUEST_WRITE_EXCEPTIONS = {
+    ("APIs_cicd.yml", "contract_preview"): {"packages"},
+}
+SAME_REPO_GATE = "github.event.pull_request.head.repo.full_name == github.repository"
+HUMAN_GATE = "github.event.pull_request.user.type != 'Bot'"
+
+
+def only_own_pull_requests(condition):
+    """Whether a condition limits a job to same-repository pull requests opened by a person."""
+    expression = " ".join(str(condition or "").split())
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2].strip()
+    parts = top_level_parts(expression, "&&")
+    return (
+        len(top_level_parts(expression, "||")) == 1
+        and "github.event_name == 'pull_request'" in parts
+        and SAME_REPO_GATE in parts
+        and HUMAN_GATE in parts
+    )
+
+
+class RequiresMainTest(unittest.TestCase):
+    """MAIR-1304: the gate check reads the condition, not a substring of it."""
+
+    def test_mair_1304_an_equality_gate_requires_main(self):
+        self.assertTrue(requires_main("github.ref == 'refs/heads/main'"))
+        self.assertTrue(requires_main("${{ github.ref == 'refs/heads/main' }}"))
+        self.assertTrue(requires_main("always() && github.ref == 'refs/heads/main' && !inputs.dry_run"))
+        self.assertTrue(requires_main("github.ref == 'refs/heads/main' && (needs.a.result == 'success' || needs.a.result == 'skipped')"))
+
+    def test_mair_1304_a_negated_or_bypassed_gate_does_not(self):
+        self.assertFalse(requires_main("github.ref != 'refs/heads/main'"))
+        self.assertFalse(requires_main("!(github.ref == 'refs/heads/main')"))
+        self.assertFalse(requires_main("github.ref == 'refs/heads/main' || github.event_name == 'pull_request'"))
+        self.assertFalse(requires_main("contains(github.ref, 'refs/heads/main')"))
+        self.assertFalse(requires_main("(github.ref == 'refs/heads/main') || (inputs.force)"))
+        self.assertFalse(requires_main(""))
+        self.assertTrue(requires_main("(github.ref == 'refs/heads/main')"))
+
+
+class ReusableWorkflowPermissionsTest(unittest.TestCase):
+    """MAIR-1304: a job of a stack workflow never inherits the caller's write scopes."""
+
+    def load(self, path):
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+
+    def test_mair_1304_stack_workflows_default_to_a_read_only_token(self):
+        self.assertTrue(STACK_WORKFLOWS)
+        for path in STACK_WORKFLOWS:
+            with self.subTest(workflow=path.name):
+                permissions = self.load(path).get("permissions")
+                self.assertIsInstance(permissions, dict, "no top-level permissions: jobs inherit the caller's write scopes")
+                self.assertNotIn("write", permissions.values())
+
+    def test_mair_1304_write_scopes_only_on_jobs_that_run_on_main(self):
+        for path in STACK_WORKFLOWS:
+            for name, job in self.load(path)["jobs"].items():
+                writes = [scope for scope, level in (job.get("permissions") or {}).items() if level == "write"]
+                if not writes:
+                    continue
+                with self.subTest(workflow=path.name, job=name):
+                    allowed = PULL_REQUEST_WRITE_EXCEPTIONS.get((path.name, name))
+                    if allowed is not None:
+                        self.assertEqual(set(writes), allowed, "a pull request job gets exactly its listed write scopes")
+                        self.assertTrue(only_own_pull_requests(job.get("if")), "a pull request job with a write scope runs on own, human pull requests only")
+                        continue
+                    self.assertTrue(requires_main(job.get("if")), f"{writes} granted to a job that also runs off main")
+
+    def test_mair_1304_every_pull_request_write_exception_still_exists(self):
+        jobs = {(path.name, name) for path in STACK_WORKFLOWS for name in self.load(path)["jobs"]}
+        self.assertLessEqual(set(PULL_REQUEST_WRITE_EXCEPTIONS), jobs, "remove the exceptions whose job is gone")
+
+    def test_mair_1304_a_pull_request_exception_needs_both_gates(self):
+        both = f"github.event_name == 'pull_request' && {SAME_REPO_GATE} && {HUMAN_GATE}"
+        self.assertTrue(only_own_pull_requests(both))
+        self.assertFalse(only_own_pull_requests(f"github.event_name == 'pull_request' && {SAME_REPO_GATE}"))
+        self.assertFalse(only_own_pull_requests(f"{both} || github.event_name == 'push'"))
