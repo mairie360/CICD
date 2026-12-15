@@ -1,11 +1,13 @@
 name: "Docker Release"
 description: >
   Docker release lifecycle shared by the API / BFF / frontend / database workflows.
-  The image is built ONCE, at the `dev` stage: pushed as `dev-<sha>` with an SBOM and a provenance
-  attestation, scanned with Trivy, signed with cosign (keyless), and only then tagged `dev`.
-  `staging` and `prod` never rebuild: they resolve the digest of the immutable tag of the SAME
-  commit (`dev-<sha>`, then `staging-<sha>`), verify its signature and add their tags to that
-  digest. The mobile tags (`dev`, `staging`, `latest`) are only written, never read.
+  The image is built ONCE, at the `dev` stage: pushed as `X.Y.Z-dev.N` (MAIR-1270, the `version`
+  input) with an SBOM, a provenance attestation and the commit in its
+  `org.opencontainers.image.revision` label, scanned with Trivy, signed with cosign (keyless), and
+  only then tagged `dev`. `staging` and `prod` never rebuild: they resolve the digest of the
+  prerelease tag of the SAME commit (`X.Y.Z-dev.N`, then `X.Y.Z-rc.N`: `source_version`), verify
+  its signature and add their tags to that digest. The mobile tags (`dev`, `staging`, `latest`) are
+  only written, never read.
 
 inputs:
   stage:
@@ -63,7 +65,7 @@ inputs:
     default: "true"
   scan_fail_on_findings:
     description: >
-      'true' fails the job (the image keeps its `dev-<sha>` tag but never gets `dev` and is never
+      'true' fails the job (the image keeps its `X.Y.Z-dev.N` tag but never gets `dev` and is never
       promoted) when Trivy finds a fixable vulnerability of `scan_severity`. 'false' only reports.
       Accepted risks go in a `.trivyignore` file at the root of the calling repo.
     required: false
@@ -95,7 +97,7 @@ inputs:
   expected_digest:
     description: >
       Digest of the primary image returned by the previous stage (`digest` output). When set, the
-      promotion fails if the source tag (`dev-<sha>` / `staging-<sha>`) no longer points to it.
+      promotion fails if the source tag (`X.Y.Z-dev.N` / `X.Y.Z-rc.N`) no longer points to it.
     required: false
     default: ""
   expected_extra_digest:
@@ -103,7 +105,19 @@ inputs:
     required: false
     default: ""
 
-  # --- Prod only: outputs of the `semantic-tag` action, called earlier in the job ---
+  # --- Versions (MAIR-1270) ---
+  version:
+    description: "dev only: dev version of the commit, `X.Y.Z-dev.N` (next-version's `dev_version`), the tag pushed"
+    required: false
+    default: ""
+  source_version:
+    description: >-
+      staging / prod: prerelease tag the image is promoted from (`X.Y.Z-dev.N` for staging,
+      `X.Y.Z-rc.N` for prod, resolve's `source_version`). Staging tags `X.Y.Z-rc.N` (same N).
+    required: false
+    default: ""
+
+  # --- Prod only: the version promote-prod releases (next-version) ---
   release_published:
     description: "'true' when semantic-release published a new version"
     required: false
@@ -113,22 +127,19 @@ inputs:
     required: false
     default: ""
 
-  sha_length:
-    description: "Length of the short SHA used in the `dev-` / `staging-` tags (same for every stage)"
-    required: false
-    default: "7"
   source_sha:
     description: >
-      Commit whose image is promoted (staging / prod). Empty uses the run's own commit
-      (GITHUB_SHA), as in the main pipeline; promote-staging / promote-prod pass the commit they
-      promote, which is usually behind the tip of main they run on (MAIR-494).
+      Commit whose image is promoted (staging / prod), checked against the cosign signature.
+      Empty uses the run's own commit (GITHUB_SHA), as in the main pipeline; promote-staging /
+      promote-prod pass the commit they promote, which is usually behind the tip of main they run
+      on (MAIR-494).
     required: false
     default: ""
 
 outputs:
-  sha_tag:
-    description: "Computed short SHA tag (e.g. a1b2c3d)"
-    value: ${{ steps.meta.outputs.sha_tag }}
+  version:
+    description: "Version tag written on the digest (`X.Y.Z-dev.N`, `X.Y.Z-rc.N` or `X.Y.Z`)"
+    value: ${{ steps.meta.outputs.version }}
   primary_image:
     description: "Full reference of the primary image, without tag (e.g. ghcr.io/mairie360/my-api)"
     value: ${{ steps.meta.outputs.primary_image }}
@@ -148,14 +159,35 @@ runs:
       shell: bash
       env:
         STAGE: ${{ inputs.stage }}
-        LEN: ${{ inputs.sha_length }}
         SOURCE_SHA: ${{ inputs.source_sha }}
+        DEV_VERSION: ${{ inputs.version }}
+        SOURCE_VERSION: ${{ inputs.source_version }}
+        RELEASE_PUBLISHED: ${{ inputs.release_published }}
+        RELEASE_VERSION: ${{ inputs.release_version }}
         PACKAGE_NAME: ${{ inputs.package_name }}
         EXTRA_PACKAGE_NAME: ${{ inputs.extra_package_name }}
       run: |
         set -euo pipefail
+        dev_re='^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$'
+        rc_re='^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$'
         case "$STAGE" in
-          dev|staging|prod) ;;
+          dev)
+            [[ "$DEV_VERSION" =~ $dev_re ]] \
+              || { echo "::error::docker-release: dev needs version X.Y.Z-dev.N (got '$DEV_VERSION')"; exit 1; }
+            [ -z "$SOURCE_VERSION" ] \
+              || { echo "::error::docker-release: source_version is for promotions only"; exit 1; }
+            VERSION="$DEV_VERSION" ;;
+          staging)
+            [[ "$SOURCE_VERSION" =~ $dev_re ]] \
+              || { echo "::error::docker-release: staging promotes a X.Y.Z-dev.N tag (source_version '$SOURCE_VERSION')"; exit 1; }
+            VERSION="${SOURCE_VERSION/-dev./-rc.}" ;;
+          prod)
+            [[ "$SOURCE_VERSION" =~ $rc_re ]] \
+              || { echo "::error::docker-release: prod promotes a X.Y.Z-rc.N tag (source_version '$SOURCE_VERSION')"; exit 1; }
+            VERSION="$RELEASE_VERSION"
+            if [ "$RELEASE_PUBLISHED" = "true" ] && [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::docker-release: release_version must be X.Y.Z (got '$VERSION')"; exit 1
+            fi ;;
           *) echo "::error::docker-release: unknown stage '$STAGE' (dev | staging | prod)"; exit 1 ;;
         esac
         if [ -n "$SOURCE_SHA" ] && [ "$STAGE" = "dev" ]; then
@@ -168,7 +200,8 @@ runs:
         REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
         {
           echo "sha=$SHA"
-          echo "sha_tag=${SHA:0:$LEN}"
+          echo "version=$VERSION"
+          echo "source_version=$SOURCE_VERSION"
           echo "primary_image=$REPO/$PACKAGE_NAME"
           if [ -n "$EXTRA_PACKAGE_NAME" ]; then echo "extra_image=$REPO/$EXTRA_PACKAGE_NAME"; fi
         } >> "$GITHUB_OUTPUT"
@@ -185,7 +218,7 @@ runs:
       uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
     # ------------------------------------------------------------------
-    # STAGE dev: single build, pushed as dev-<sha> only, then scan + sign,
+    # STAGE dev: single build, pushed as X.Y.Z-dev.N only, then scan + sign,
     # and only then the mobile `dev` tag.
     # ------------------------------------------------------------------
     - name: Set up Docker Buildx
@@ -200,7 +233,13 @@ runs:
         context: ${{ inputs.context }}
         file: ${{ inputs.dockerfile }}
         push: true
-        tags: ${{ steps.meta.outputs.primary_image }}:dev-${{ steps.meta.outputs.sha_tag }}
+        tags: ${{ steps.meta.outputs.primary_image }}:${{ steps.meta.outputs.version }}
+        # [NOUVEAU] MAIR-1270: the commit stays readable once the tag no longer carries it; resolve
+        # checks it before promoting a prerelease tag.
+        labels: |
+          org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+          org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
         build-args: ${{ inputs.build_args }}
         secrets: ${{ inputs.build_secrets }}
         secret-files: ${{ inputs.build_secret_files }}
@@ -218,13 +257,17 @@ runs:
         context: ${{ inputs.context }}
         file: ${{ inputs.extra_dockerfile }}
         push: true
-        tags: ${{ steps.meta.outputs.extra_image }}:dev-${{ steps.meta.outputs.sha_tag }}
+        tags: ${{ steps.meta.outputs.extra_image }}:${{ steps.meta.outputs.version }}
+        labels: |
+          org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+          org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
         provenance: mode=max
         sbom: true
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
-    # dev: the digests come from the build. staging / prod: they are resolved from the immutable
+    # dev: the digests come from the build. staging / prod: they are resolved from the prerelease
     # tag of the same commit, never from a mobile tag that another run may have moved meanwhile.
     - name: Resolve image digests
       id: digest
@@ -232,7 +275,7 @@ runs:
       shell: bash
       env:
         STAGE: ${{ inputs.stage }}
-        SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+        SOURCE_VERSION: ${{ steps.meta.outputs.source_version }}
         PRIMARY_IMAGE: ${{ steps.meta.outputs.primary_image }}
         EXTRA_IMAGE: ${{ steps.meta.outputs.extra_image }}
         BUILT_DIGEST: ${{ steps.build.outputs.digest }}
@@ -246,7 +289,7 @@ runs:
           if [ "$STAGE" = "dev" ]; then
             digest="$built"
           else
-            if [ "$STAGE" = "staging" ]; then src="dev-$SHA_TAG"; else src="staging-$SHA_TAG"; fi
+            src="$SOURCE_VERSION"
             digest=$(docker buildx imagetools inspect "$img:$src" --format '{{json .Manifest}}' | jq -r '.digest')
             if [ -n "$expected" ] && [ "$digest" != "$expected" ]; then
               echo "::error title=docker-release::$img:$src points to $digest, expected $expected (tag rewritten since the previous stage)" >&2
@@ -353,20 +396,20 @@ runs:
         if [ "$HAS_EXTRA" = "true" ]; then verify "$EXTRA_REF"; fi
 
     # ------------------------------------------------------------------
-    # Tagging: every stage only adds tags to the resolved digest, nothing is deleted.
+    # Tagging: every stage only adds tags to the resolved digest, nothing is deleted here (the
+    # prerelease tags of a released version are removed by release/prune-prerelease-tags).
     # `imagetools create` copies the manifest index server side, so the digest (and therefore
     # the signature, SBOM and provenance attached to it) is preserved.
-    #   dev     -> dev
-    #   staging -> staging-<sha>, staging
-    #   prod    -> <version>, latest   (only when semantic-release published a version)
+    #   dev     -> dev                    (X.Y.Z-dev.N was pushed by the build)
+    #   staging -> X.Y.Z-rc.N, staging    (same N as the dev tag)
+    #   prod    -> X.Y.Z, latest          (only when semantic-release published a version)
     # ------------------------------------------------------------------
     - name: Tag image(s)
       if: inputs.stage != 'prod' || inputs.release_published == 'true'
       shell: bash
       env:
         STAGE: ${{ inputs.stage }}
-        SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
-        VERSION: ${{ inputs.release_version }}
+        VERSION: ${{ steps.meta.outputs.version }}
         PRIMARY_IMAGE: ${{ steps.meta.outputs.primary_image }}
         PRIMARY_DIGEST: ${{ steps.digest.outputs.digest }}
         EXTRA_IMAGE: ${{ steps.meta.outputs.extra_image }}
@@ -375,7 +418,7 @@ runs:
         set -euo pipefail
         case "$STAGE" in
           dev)     tags=(dev) ;;
-          staging) tags=("staging-$SHA_TAG" staging) ;;
+          staging) tags=("$VERSION" staging) ;;
           prod)
             if [ -z "$VERSION" ]; then
               echo "::error::release_published == 'true' but release_version is empty" >&2

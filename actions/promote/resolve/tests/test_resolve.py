@@ -119,101 +119,143 @@ class LatestRunTest(unittest.TestCase):
         self.assertIsNone(resolve.latest_run([], 'main'))
 
 
+class FakeRegistry:
+    """Tags of the images: image -> {tag: (digest, revision label)}."""
+
+    def __init__(self):
+        self.images = {}
+
+    def put(self, image, tag, digest, revision):
+        self.images.setdefault(image, {})[tag] = (digest, revision)
+
+    def tags(self, image):
+        return list(self.images.get(image, {}))
+
+    def digest(self, image, tag):
+        return self.images.get(image, {}).get(tag, (None, None))[0]
+
+    def revision(self, image, tag):
+        return self.images.get(image, {}).get(tag, (None, None))[1]
+
+
 class MainTest(unittest.TestCase):
+    """MAIR-1270: the image of a commit is its `X.Y.Z-<dev|rc>.N` tag, checked by its revision label."""
+
     def setUp(self):
         self.repo = Repo(['feat: one', 'fix: two', 'docs(release-journal): dev two [skip ci]'])
         self.addCleanup(self.repo.close)
         self.env = {'TARGET': 'staging', 'PACKAGE_NAME': 'core-api', 'GITHUB_REPOSITORY_OWNER': 'Mairie360',
                     'GITHUB_REPOSITORY': 'mairie360/Core_API', 'GITHUB_TOKEN': 't'}
-        self.tags = {}
-        patcher = patch.object(resolve, 'image_digest', side_effect=lambda ref: self.tags.get(ref))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.registry = FakeRegistry()
         ci = patch.object(resolve, 'check_ci')
         self.check_ci = ci.start()
         self.addCleanup(ci.stop)
 
+    def main(self, **overrides):
+        return resolve.main(dict(self.env, **overrides), registry=self.registry)
+
+    def publish(self, sha, stage, digest=DIGEST, version='1.1.0', image='core-api', revision=None):
+        count = resolve.prerelease.first_parent_count(sha)
+        tag = '{}-{}.{}'.format(version, stage, count)
+        self.registry.put('ghcr.io/mairie360/' + image, tag, digest, revision or sha)
+        return tag
+
     def test_staging_default_skips_the_journal_commit(self):
         two = self.repo.shas[1]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + two[:7]] = DIGEST
-        out = resolve.main(self.env)
-        self.assertEqual(out, {'sha': two, 'sha_tag': two[:7], 'image': 'ghcr.io/mairie360/core-api',
-                               'digest': DIGEST, 'extra_digest': '', 'source_stage': 'dev'})
+        self.publish(two, 'dev')
+        out = self.main()
+        self.assertEqual(out, {'sha': two, 'image': 'ghcr.io/mairie360/core-api', 'digest': DIGEST,
+                               'extra_digest': '', 'source_stage': 'dev', 'source_version': '1.1.0-dev.2',
+                               'version': '1.1.0', 'count': '2', 'dev_version': '1.1.0-dev.2',
+                               'rc_version': '1.1.0-rc.2'})
         self.check_ci.assert_called_once_with('mairie360/Core_API', 'cicd.yml', two, 'main', 't')
 
     def test_short_sha_is_expanded(self):
         one = self.repo.shas[0]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + one[:7]] = DIGEST
-        self.assertEqual(resolve.main(dict(self.env, SHA_INPUT=one[:9]))['sha'], one)
+        self.publish(one, 'dev')
+        self.assertEqual(self.main(SHA_INPUT=one[:9])['sha'], one)
 
     def test_staging_refuses_a_commit_not_released_on_dev(self):
-        with self.assertRaisesRegex(resolve.Refused, 'dev-.* does not exist'):
-            resolve.main(dict(self.env, SHA_INPUT=self.repo.shas[0]))
+        with self.assertRaisesRegex(resolve.Refused, 'has no dev image'):
+            self.main(SHA_INPUT=self.repo.shas[0])
+
+    def test_a_tag_labelled_with_another_commit_is_not_the_image_of_the_commit(self):
+        one, two = self.repo.shas[:2]
+        # Same N, other commit: a dev tag of another base version that happens to share the count.
+        self.publish(one, 'dev', version='9.9.9', revision=two)
+        with self.assertRaisesRegex(resolve.Refused, 'has no dev image'):
+            self.main(SHA_INPUT=one)
+
+    def test_the_dev_tag_survives_a_later_release(self):
+        # Built as 1.1.0-dev.2 before v1.1.0 was cut on the first commit: still found.
+        one, two = self.repo.shas[:2]
+        tag = self.publish(two, 'dev')
+        run('git', 'tag', 'v1.1.0', one)
+        self.assertEqual(self.main(SHA_INPUT=two)['source_version'], tag)
 
     def test_prod_refuses_a_commit_not_on_staging(self):
         one = self.repo.shas[0]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + one[:7]] = DIGEST
-        with self.assertRaisesRegex(resolve.Refused, 'staging-.* does not exist'):
-            resolve.main(dict(self.env, TARGET='prod', SHA_INPUT=one))
+        self.publish(one, 'dev')
+        with self.assertRaisesRegex(resolve.Refused, 'has no staging image'):
+            self.main(TARGET='prod', SHA_INPUT=one)
 
     def test_prod_does_not_read_the_ci_run(self):
         one = self.repo.shas[0]
-        self.tags['ghcr.io/mairie360/core-api:staging-' + one[:7]] = DIGEST
-        self.assertEqual(resolve.main(dict(self.env, TARGET='prod'))['sha'], one)
+        self.publish(one, 'rc')
+        out = self.main(TARGET='prod')
+        self.assertEqual((out['sha'], out['source_version'], out['dev_version']), (one, '1.1.0-rc.1', '1.1.0-dev.1'))
         self.check_ci.assert_not_called()
 
     def test_both_database_images_must_exist(self):
         one = self.repo.shas[0]
-        env = dict(self.env, TARGET='prod', SHA_INPUT=one, PACKAGE_NAME='database',
-                   EXTRA_PACKAGE_NAME='liquibase-migrations')
-        self.tags['ghcr.io/mairie360/database:staging-' + one[:7]] = DIGEST
-        with self.assertRaisesRegex(resolve.Refused, 'liquibase-migrations:staging-'):
-            resolve.main(env)
-        self.tags['ghcr.io/mairie360/liquibase-migrations:staging-' + one[:7]] = EXTRA
-        self.assertEqual(resolve.main(env)['extra_digest'], EXTRA)
+        env = dict(TARGET='prod', SHA_INPUT=one, PACKAGE_NAME='database', EXTRA_PACKAGE_NAME='liquibase-migrations')
+        self.publish(one, 'rc', image='database')
+        with self.assertRaisesRegex(resolve.Refused, 'liquibase-migrations:1.1.0-rc.1 is not an image of'):
+            self.main(**env)
+        self.publish(one, 'rc', image='liquibase-migrations', digest=EXTRA)
+        self.assertEqual(self.main(**env)['extra_digest'], EXTRA)
 
     # MAIR-1007: a dry run runs the gates without promoting; prod accepts a commit only on dev.
     def test_prod_dry_run_accepts_a_commit_only_on_dev(self):
         one = self.repo.shas[0]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + one[:7]] = DIGEST
-        out = resolve.main(dict(self.env, TARGET='prod', SHA_INPUT=one, DRY_RUN='true'))
-        self.assertEqual((out['digest'], out['source_stage']), (DIGEST, 'dev'))
+        self.publish(one, 'dev')
+        out = self.main(TARGET='prod', SHA_INPUT=one, DRY_RUN='true')
+        self.assertEqual((out['digest'], out['source_stage'], out['source_version']), (DIGEST, 'dev', '1.1.0-dev.1'))
 
     def test_prod_dry_run_prefers_the_staging_image(self):
         one = self.repo.shas[0]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + one[:7]] = DIGEST
-        self.tags['ghcr.io/mairie360/core-api:staging-' + one[:7]] = EXTRA
-        out = resolve.main(dict(self.env, TARGET='prod', SHA_INPUT=one, DRY_RUN='true'))
+        self.publish(one, 'dev')
+        self.publish(one, 'rc', digest=EXTRA)
+        out = self.main(TARGET='prod', SHA_INPUT=one, DRY_RUN='true')
         self.assertEqual((out['digest'], out['source_stage']), (EXTRA, 'staging'))
 
     def test_prod_dry_run_default_takes_main_newest_commit_on_dev(self):
         one, two = self.repo.shas[:2]
-        self.tags['ghcr.io/mairie360/core-api:staging-' + one[:7]] = DIGEST
-        self.tags['ghcr.io/mairie360/core-api:dev-' + two[:7]] = EXTRA
-        self.assertEqual(resolve.main(dict(self.env, TARGET='prod', DRY_RUN='true'))['sha'], two)
+        self.publish(one, 'rc')
+        self.publish(two, 'dev', digest=EXTRA)
+        self.assertEqual(self.main(TARGET='prod', DRY_RUN='true')['sha'], two)
         # Without dry run the same state promotes the commit already on staging.
-        self.assertEqual(resolve.main(dict(self.env, TARGET='prod'))['sha'], one)
+        self.assertEqual(self.main(TARGET='prod')['sha'], one)
 
     def test_prod_dry_run_still_refuses_a_commit_never_released(self):
-        with self.assertRaisesRegex(resolve.Refused, 'staging-.* does not exist'):
-            resolve.main(dict(self.env, TARGET='prod', SHA_INPUT=self.repo.shas[0], DRY_RUN='true'))
+        with self.assertRaisesRegex(resolve.Refused, 'has no staging image'):
+            self.main(TARGET='prod', SHA_INPUT=self.repo.shas[0], DRY_RUN='true')
 
     def test_staging_dry_run_still_checks_the_main_run(self):
-        two = self.repo.shas[1]
-        self.tags['ghcr.io/mairie360/core-api:dev-' + two[:7]] = DIGEST
-        resolve.main(dict(self.env, DRY_RUN='true'))
+        self.publish(self.repo.shas[1], 'dev')
+        self.main(DRY_RUN='true')
         self.check_ci.assert_called_once()
 
     def test_commit_outside_main_is_refused(self):
         run('git', 'checkout', '-q', '-b', 'feature')
         run('git', 'commit', '-q', '--allow-empty', '-m', 'feat: not merged')
         with self.assertRaisesRegex(resolve.Refused, 'is not on origin/main'):
-            resolve.main(dict(self.env, SHA_INPUT=run('git', 'rev-parse', 'HEAD')))
+            self.main(SHA_INPUT=run('git', 'rev-parse', 'HEAD'))
 
     def test_input_that_is_not_a_sha_is_refused(self):
         for value in ('main', 'HEAD~1', '$(id)', 'abc'):
             with self.subTest(value=value), self.assertRaisesRegex(resolve.Refused, 'not a commit sha'):
-                resolve.main(dict(self.env, SHA_INPUT=value))
+                self.main(SHA_INPUT=value)
 
 
 class PromotionCommitsSkipCiTest(unittest.TestCase):

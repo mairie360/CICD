@@ -111,6 +111,13 @@ jobs:
       - name: Test the tag and release creation
         run: python3 -m unittest discover -s actions/promote/create-release/tests -v
 
+      # MAIR-1270: X.Y.Z-dev.N / -rc.N versions, the GHCR client and the tag pruning after a release.
+      - name: Test the prerelease versions and the GHCR client
+        run: python3 -m unittest discover -s actions/lib/tests -v
+
+      - name: Test the prerelease tag pruning
+        run: python3 -m unittest discover -s actions/release/prune-prerelease-tags/tests -v
+
       # MAIR-1243: one workflow promotes the whole platform and opens one Deploiment PR.
       - name: Test the platform promotion (promote-all)
         run: python3 -m unittest discover -s actions/promote/promote-all/tests -v

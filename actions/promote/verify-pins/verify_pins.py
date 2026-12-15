@@ -5,14 +5,15 @@ MAIR-998). Pins read at the promoted commit (`git show <sha>:<file>`, the checko
 
 - `package.json`: every `@<owner>/*` dependency (OpenAPI contracts, bffs-lib, lib-components) must
   be an exact version that the registry knows (`npm view`): a release `X.Y.Z` or a dev / staging
-  build (`0.0.0-dev…`, `0.0.0-staging…`). Contracts are only bumped when the code needs a new
+  build (`X.Y.Z-dev.N`, `X.Y.Z-rc.N` since MAIR-1270; the former `0.0.0-dev…` / `0.0.0-staging…`
+  are still accepted while the upstreams move to the new CICD). Contracts are only bumped when the code needs a new
   route or field; compatibility with the upstream is proven by the gates, which run against its
   prod images. Ranges and dist-tags are refused (not reproducible).
 - the test stacks `docker-compose-*.yml` at the repo root (not the local `docker-compose.yml`):
   every upstream `ghcr.io/<owner>/<name>` must use the moving tag of the stage,
   `${UPSTREAM_TAG:-dev}`, which the prod gates resolve to `latest` (what prod runs); an `X.Y.Z`
-  tag that exists is still accepted, and so is a `dev-<sha>` / `staging-<sha>` tag with the digest
-  of `:latest`. A hard-coded moving tag (`latest`, `dev`, `staging`, none) or another variable is
+  tag that exists is still accepted, and so is a `X.Y.Z-dev.N` / `X.Y.Z-rc.N` tag (or a former
+  `dev-<sha>` / `staging-<sha>` one) with the digest of `:latest`. A hard-coded moving tag (`latest`, `dev`, `staging`, none) or another variable is
   refused. The repo's own images (`package_name`, `extra_package_name`) are left out: their stacks
   run the promoted digest.
 
@@ -31,8 +32,9 @@ SEMVER = re.compile(r'^\d+\.\d+\.\d+$')
 # docker-compose.yml is the local dev stack, never run by CI, and holds placeholders.
 COMPOSE = re.compile(r'^docker-compose[-.](?!ya?ml$)[^/]*\.ya?ml$')
 # Dev / staging builds: exact, reproducible versions (packages), or the prod digest (images).
-PRERELEASE_PACKAGE = re.compile(r'^0\.0\.0-(dev|staging)[.-][0-9a-f]{7,40}$')
-PRERELEASE_TAG = re.compile(r'^(dev|staging)-[0-9a-f]{7,40}$')
+# MAIR-1270: X.Y.Z-dev.N / X.Y.Z-rc.N; the sha-based forms of the previous CICD major stay accepted.
+PRERELEASE_PACKAGE = re.compile(r'^(\d+\.\d+\.\d+-(dev|rc)\.\d+|0\.0\.0-(dev|staging)[.-][0-9a-f]{7,40})$')
+PRERELEASE_TAG = re.compile(r'^(\d+\.\d+\.\d+-(dev|rc)\.\d+|(dev|staging)-[0-9a-f]{7,40})$')
 # The moving tag of the stage, set by the CICD workflows (dev / staging / latest), MAIR-998.
 STAGE_TAG = re.compile(r'^\$\{UPSTREAM_TAG(:?-[a-z]+)?$')
 NOT_FOUND = ('E404', '404 Not Found', 'is not in this registry', 'No matching version')

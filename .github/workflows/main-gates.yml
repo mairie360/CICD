@@ -1,6 +1,6 @@
 name: Main gates
 
-# The integration, ZAP and k6 gates of a `main` push, on the `dev-<sha>` image release-dev
+# The integration, ZAP and k6 gates of a `main` push, on the `X.Y.Z-dev.N` image (by digest) release-dev
 # has just published. Called by APIs_cicd.yml and frontend-cicd.yml when the repo sets `main_gates`.
 # Same jobs as the gates of promote-staging.yml, against the neighbours' `dev` images instead of their
 # `staging` ones. A failed job turns the main run red, so promote-staging refuses the commit.
@@ -26,7 +26,7 @@ on:
       image_ref:
         required: true
         type: string
-        description: "Image under test, `<image>:dev-<sha_tag>`"
+        description: "Image under test, `<image>@<digest>` (MAIR-1270)"
       npm_scope:
         required: false
         type: string

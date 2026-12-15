@@ -10,7 +10,7 @@ inputs:
     description: "Package base name (`@<owner>/<package_name>-openapi`)"
     required: true
   from_version:
-    description: "Version already published for the commit (e.g. 0.0.0-dev-<sha7>, 0.0.0-staging.<sha40>)"
+    description: "Version already published for the commit (e.g. 1.4.1-dev.3, 1.4.1-rc.3)"
     required: true
   version:
     description: "Version to publish"
