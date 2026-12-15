@@ -164,6 +164,30 @@ def requires_main(condition):
     return any(MAIN_GATE.match(part) for part in top_level_parts(expression, "&&"))
 
 
+# MAIR-1244 x MAIR-1304: the only jobs given a write scope off main, with the exact scopes they get.
+# Each one must be limited to the pull requests of the repository itself (never a fork) opened by
+# a person (never a bot): the contract previews are published before the merge on purpose.
+PULL_REQUEST_WRITE_EXCEPTIONS = {
+    ("APIs_cicd.yml", "contract_preview"): {"packages"},
+}
+SAME_REPO_GATE = "github.event.pull_request.head.repo.full_name == github.repository"
+HUMAN_GATE = "github.event.pull_request.user.type != 'Bot'"
+
+
+def only_own_pull_requests(condition):
+    """Whether a condition limits a job to same-repository pull requests opened by a person."""
+    expression = " ".join(str(condition or "").split())
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2].strip()
+    parts = top_level_parts(expression, "&&")
+    return (
+        len(top_level_parts(expression, "||")) == 1
+        and "github.event_name == 'pull_request'" in parts
+        and SAME_REPO_GATE in parts
+        and HUMAN_GATE in parts
+    )
+
+
 class RequiresMainTest(unittest.TestCase):
     """MAIR-1304: the gate check reads the condition, not a substring of it."""
 
@@ -204,4 +228,19 @@ class ReusableWorkflowPermissionsTest(unittest.TestCase):
                 if not writes:
                     continue
                 with self.subTest(workflow=path.name, job=name):
+                    allowed = PULL_REQUEST_WRITE_EXCEPTIONS.get((path.name, name))
+                    if allowed is not None:
+                        self.assertEqual(set(writes), allowed, "a pull request job gets exactly its listed write scopes")
+                        self.assertTrue(only_own_pull_requests(job.get("if")), "a pull request job with a write scope runs on own, human pull requests only")
+                        continue
                     self.assertTrue(requires_main(job.get("if")), f"{writes} granted to a job that also runs off main")
+
+    def test_mair_1304_every_pull_request_write_exception_still_exists(self):
+        jobs = {(path.name, name) for path in STACK_WORKFLOWS for name in self.load(path)["jobs"]}
+        self.assertLessEqual(set(PULL_REQUEST_WRITE_EXCEPTIONS), jobs, "remove the exceptions whose job is gone")
+
+    def test_mair_1304_a_pull_request_exception_needs_both_gates(self):
+        both = f"github.event_name == 'pull_request' && {SAME_REPO_GATE} && {HUMAN_GATE}"
+        self.assertTrue(only_own_pull_requests(both))
+        self.assertFalse(only_own_pull_requests(f"github.event_name == 'pull_request' && {SAME_REPO_GATE}"))
+        self.assertFalse(only_own_pull_requests(f"{both} || github.event_name == 'push'"))
