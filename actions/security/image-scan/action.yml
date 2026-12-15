@@ -1,0 +1,40 @@
+name: "Scan published images"
+description: >-
+  Trivy scan of the images a repository has already published (`dev`, `staging`,
+  `latest`). A CVE appears without any commit, so the scan of release-dev never sees it on an image
+  that is already out. Fails on a fixable vulnerability of `severity`; a tag not published yet is
+  skipped.
+
+inputs:
+  images:
+    description: "Space-separated image names, without registry nor tag"
+    required: true
+  tags:
+    description: "Space-separated tags to scan"
+    required: false
+    default: "dev staging latest"
+  ignore_dir:
+    description: "Folder holding the repository's `.trivyignore` (accepted risks), if any"
+    required: false
+    default: "."
+  severity:
+    description: "Comma-separated Trivy severities that count as findings"
+    required: false
+    default: "HIGH,CRITICAL"
+  trivy_image:
+    description: "Trivy image, pinned by version AND digest (same pin as release/docker-release)"
+    required: false
+    default: "aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Scan the published images
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+        TAGS: ${{ inputs.tags }}
+        IGNORE_DIR: ${{ inputs.ignore_dir }}
+        SEVERITY: ${{ inputs.severity }}
+        TRIVY_IMAGE: ${{ inputs.trivy_image }}
+      run: python3 "$GITHUB_ACTION_PATH/scan.py"

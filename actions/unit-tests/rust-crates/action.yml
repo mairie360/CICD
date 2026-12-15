@@ -1,0 +1,22 @@
+name: "List the crates of the unit tests (APIs)"
+description: >-
+  MAIR-1413: lists the workspace members of a Rust API (`cargo metadata --no-deps` on the
+  checkout) that the unit tests of APIs_cicd.yml run as a matrix, one job per crate, and the one
+  whose job writes the coverage cache on main (the root package). A single-crate repo gets
+  `["all"]`: one job running the consumer's `cargo cov` unchanged.
+
+outputs:
+  crates:
+    description: "JSON array of the crates, [\"all\"] for a single-crate repo"
+    value: ${{ steps.list.outputs.crates }}
+  saver:
+    description: "The matrix entry that writes the coverage cache on main"
+    value: ${{ steps.list.outputs.saver }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: List the crates
+      id: list
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/list_crates.py" list .
