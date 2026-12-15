@@ -81,6 +81,7 @@ export function readPlan(json, env = process.env) {
   if (!isText(plan.baseUrl)) fail('plan.baseUrl must give the URL of the front under test');
   if (!plan.frames || typeof plan.frames !== 'object') fail('plan.frames must map frame ids to states');
   if (plan.cookiesUrl !== undefined && !isText(plan.cookiesUrl)) fail('plan.cookiesUrl must be the URL of the session cookies');
+  if (plan.inject !== undefined && typeof plan.inject !== 'boolean') fail('plan.inject must be true or false');
   for (const [id, entry] of Object.entries(plan.frames)) {
     if (!FRAME_ID.test(id)) fail(`plan: ${id} is not a frame id`);
     if (entry.skip !== undefined && !isText(entry.skip)) fail(`plan: ${id}.skip must say why`);
@@ -93,6 +94,7 @@ export function readPlan(json, env = process.env) {
     scenarioUrl: plan.scenarioUrl ? expandEnv(plan.scenarioUrl, env) : null,
     cookies: (plan.cookies ?? []).map(cookie => ({ ...cookie, value: expandEnv(cookie.value, env) })),
     cookiesUrl: plan.cookiesUrl ? expandEnv(plan.cookiesUrl, env) : null,
+    inject: plan.inject === true,
     timezone: plan.timezone ?? 'Europe/Paris',
     locale: plan.locale ?? 'fr-FR',
     busy: plan.busy ?? '[aria-busy="true"], .mairie-skeleton',

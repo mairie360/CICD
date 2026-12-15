@@ -12,6 +12,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve, normalize, sep } from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 import { ContractError, readMaquette, readPlan } from './contract.mjs';
 import { captureArtifactFrame, captureFrontFrame } from './capture.mjs';
@@ -38,14 +39,29 @@ export function parseArgs(argv) {
 }
 
 /** Static server of the artifact copy on 127.0.0.1 (no path outside the folder). */
-export function serveFolder(folder) {
+const REFERENCE_DRIVER = fileURLToPath(new URL('./reference/driver.js', import.meta.url));
+const MAQUETTE_SCRIPTS = '<script src="maquette/frames.js"></script><script src="maquette/driver.js"></script>';
+
+/**
+ * Serves the artifact copy. With `inject` (plan `inject: true`), an artifact page that does not load the frame
+ * mode gets it right after <body>: `maquette/frames.js` of the copy and the reference driver when the copy has
+ * none. The copy itself stays the artifact's files, untouched; the artifact adopts the frame mode at its next
+ * validation.
+ */
+export function serveFolder(folder, { inject = false } = {}) {
   const root = resolve(folder);
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(request.url, 'http://x').pathname);
-    const file = normalize(join(root, path === '/' ? 'index.html' : path));
-    if (!file.startsWith(root + sep) || !existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); response.end(); return; }
+    let file = normalize(join(root, path === '/' ? 'index.html' : path));
+    if (inject && path === '/maquette/driver.js' && !existsSync(file)) file = REFERENCE_DRIVER;
+    else if (!file.startsWith(root + sep) || !existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); response.end(); return; }
+    let body = readFileSync(file);
+    if (inject && extname(file) === '.html') {
+      const html = body.toString('utf8');
+      if (!html.includes('maquette/driver.js')) body = Buffer.from(html.replace(/<body\b[^>]*>/i, match => match + MAQUETTE_SCRIPTS));
+    }
     response.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
-    response.end(readFileSync(file));
+    response.end(body);
   });
   return new Promise(ok => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(done => server.close(done)) })));
 }
@@ -92,7 +108,7 @@ export async function main(argv = process.argv.slice(2)) {
   mkdirSync(out, { recursive: true });
   const { chromium } = require('playwright');
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const artifactServer = await serveFolder(plan.artifactDir);
+  const artifactServer = await serveFolder(plan.artifactDir, { inject: plan.inject });
   const results = [];
   try {
     const frames = contract.maquette.frames.filter(frame => !options.frames || options.frames.includes(frame.id));

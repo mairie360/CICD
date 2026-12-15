@@ -86,6 +86,10 @@ repository must be allowed to read the front's private packages (package setting
   simulated server answers at that URL (same shape), read once before the first frame: a session token the
   front's guard reads (a JWT with its expiry) is minted at run time, never written in the repository.
 - `${NAME}` in a cookie value, `scenarioUrl` or `cookiesUrl` is read from the environment of the engine.
+- `inject: true`: for an artifact whose pages do not load the frame mode yet (« Login Mairie360 »), the engine
+  serves each page of the copy with `maquette/frames.js` and `maquette/driver.js` right after `<body>`, the driver
+  being the reference copy when the artifact has none. The copied pages stay the artifact's files; the front's
+  repository writes the artifact's `maquette/frames.js`, which the artifact adopts at its next validation.
 
 ## Contract of an artifact (schema 1)
 

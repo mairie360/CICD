@@ -57,3 +57,34 @@ test('refuses an invalid plan', () => {
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', cookiesUrl: 3, frames: {} }), /cookiesUrl/);
   assert.throws(() => expandEnv('${MISSING_VAR_X}', {}), /MISSING_VAR_X/);
 });
+
+test('serves the artifact copy, and injects the frame mode in a page that lacks it when the plan asks', async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { serveFolder } = await import('../run.mjs');
+  const folder = mkdtempSync(join(tmpdir(), 'design-match-serve-'));
+  mkdirSync(join(folder, 'maquette'));
+  writeFileSync(join(folder, 'index.html'), '<!doctype html><html><body class="x"><p>Connexion</p></body></html>');
+  writeFileSync(join(folder, 'maquette', 'frames.js'), 'window.M360_MAQUETTE = {};');
+  for (const inject of [false, true]) {
+    const server = await serveFolder(folder, { inject });
+    try {
+      const html = await (await fetch(`${server.url}/`)).text();
+      const driver = await fetch(`${server.url}/maquette/driver.js`);
+      if (inject) {
+        assert.match(html, /<body class="x"><script src="maquette\/frames\.js"><\/script><script src="maquette\/driver\.js"><\/script><p>/);
+        assert.equal(driver.status, 200, 'the reference driver');
+        assert.match(await driver.text(), /Mairie360 mockup \("Maquette"\) driver/);
+      } else {
+        assert.doesNotMatch(html, /driver\.js/);
+        assert.equal(driver.status, 404);
+      }
+      assert.equal((await fetch(`${server.url}/../package.json`)).status, 404);
+    } finally {
+      await server.close();
+    }
+  }
+  assert.equal(readPlan({ artifact: 'a', baseUrl: 'x', inject: true, frames: {} }).inject, true);
+  assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', inject: 'yes', frames: {} }), /inject/);
+});
