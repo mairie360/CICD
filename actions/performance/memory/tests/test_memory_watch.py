@@ -48,7 +48,7 @@ class Peaks(unittest.TestCase):
     def test_mair_1340_every_new_container_of_the_target_is_capped_once(self):
         running = {"a1": ("api-1", TARGET), "p1": ("postgres-1", "postgres:18")}
         self.assertEqual(mw.to_cap(running, set(), TARGET), ["a1"])
-        self.assertEqual(mw.to_cap(running, {"a1"}, TARGET), [])
+        self.assertEqual(mw.to_cap(running, {"a1": ("api-1", TARGET)}, TARGET), [])
         # The next module's stack: same name, new container.
         self.assertEqual(mw.to_cap({"a2": ("api-1", TARGET)}, {"a1"}, TARGET), ["a2"])
         self.assertEqual(mw.to_cap(running, set(), ""), [])
@@ -116,6 +116,40 @@ class Report(unittest.TestCase):
         self.assertIn("no container sampled", text)
 
 
+class Capping(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.real = mw.docker_run
+        self.addCleanup(setattr, mw, "docker_run", self.real)
+
+    def fake(self, answers):
+        def run(*args):
+            self.calls.append(args)
+            return answers.get(args[0], (0, ""))
+        mw.docker_run = run
+
+    def test_mair_1340_a_failed_docker_update_leaves_the_container_to_cap_again(self):
+        self.fake({"update": (1, "")})
+        capped = {}
+        self.assertFalse(mw.cap(capped, "a1", "api-1", TARGET, "384m"))
+        self.assertEqual(capped, {})
+        self.assertEqual(mw.to_cap({"a1": ("api-1", TARGET)}, capped, TARGET), ["a1"])
+
+    def test_mair_1340_a_successful_docker_update_is_recorded_once(self):
+        self.fake({"update": (0, "")})
+        capped = {}
+        self.assertTrue(mw.cap(capped, "a1", "api-1", TARGET, "384m"))
+        self.assertEqual(capped, {"a1": ("api-1", TARGET)})
+        self.assertEqual(mw.to_cap({"a1": ("api-1", TARGET)}, capped, TARGET), [])
+
+    def test_mair_1340_an_oom_kill_before_the_first_sample_is_reported_as_such(self):
+        self.fake({"inspect": (0, "true\n")})
+        st = state()
+        mw.mark_oom_killed(st, {"a1": ("api-1", TARGET)}, TARGET)
+        self.assertTrue(st["containers"]["api-1"]["oom_killed"])
+        self.assertEqual(mw.verdict(st, 384), ["api-1 was OOM-killed under its 384 MiB limit"])
+
+
 class Runner(unittest.TestCase):
     def test_mair_1340_run_sh_keeps_the_exit_code_of_the_load_test(self):
         script = os.path.join(os.path.dirname(HERE), "run.sh")
@@ -125,6 +159,22 @@ class Runner(unittest.TestCase):
         self.assertEqual(subprocess.run([script, "", "256", "sh", "-c", "exit 3"], env=env, check=False).returncode, 3)
         # A target never seen fails a run whose load test passed.
         self.assertEqual(subprocess.run([script, TARGET, "384", "true"], env=env, check=False).returncode, 1)
+
+    def test_mair_1340_a_crashed_sampler_fails_a_passing_load_test(self):
+        here = tempfile.mkdtemp()
+        script = os.path.join(here, "run.sh")
+        with open(os.path.join(os.path.dirname(HERE), "run.sh"), encoding="utf-8") as handle:
+            body = handle.read()
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.chmod(script, 0o755)
+        # A sampler that exits 2 on its own, and a report that passes.
+        with open(os.path.join(here, "memory_watch.py"), "w", encoding="utf-8") as handle:
+            handle.write("import sys\nsys.exit(2 if sys.argv[1] == 'sample' else 0)\n")
+        env = dict(os.environ, GITHUB_STEP_SUMMARY="")
+        self.assertEqual(subprocess.run([script, "", "256", "sh", "-c", "sleep 1"], env=env, check=False).returncode, 1)
+        # The load test's own failure is kept.
+        self.assertEqual(subprocess.run([script, "", "256", "sh", "-c", "sleep 1; exit 3"], env=env, check=False).returncode, 3)
 
 
 if __name__ == "__main__":
