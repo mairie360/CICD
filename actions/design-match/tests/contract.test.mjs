@@ -58,7 +58,7 @@ test('refuses an invalid plan', () => {
   assert.throws(() => expandEnv('${MISSING_VAR_X}', {}), /MISSING_VAR_X/);
 });
 
-test('serves the artifact copy, and injects the frame mode in a page that lacks it when the plan asks', async () => {
+test('serves the artifact copy with the reference driver, and injects the frame mode in a page that lacks it when the plan asks', async () => {
   const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -72,13 +72,12 @@ test('serves the artifact copy, and injects the frame mode in a page that lacks 
     try {
       const html = await (await fetch(`${server.url}/`)).text();
       const driver = await fetch(`${server.url}/maquette/driver.js`);
+      assert.equal(driver.status, 200, 'the reference driver, the copy having none');
+      assert.match(await driver.text(), /Mairie360 mockup \("Maquette"\) driver/);
       if (inject) {
         assert.match(html, /<body class="x"><script src="maquette\/frames\.js"><\/script><script src="maquette\/driver\.js"><\/script><p>/);
-        assert.equal(driver.status, 200, 'the reference driver');
-        assert.match(await driver.text(), /Mairie360 mockup \("Maquette"\) driver/);
       } else {
         assert.doesNotMatch(html, /driver\.js/);
-        assert.equal(driver.status, 404);
       }
       assert.equal((await fetch(`${server.url}/../package.json`)).status, 404);
     } finally {

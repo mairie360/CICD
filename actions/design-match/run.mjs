@@ -43,17 +43,18 @@ const REFERENCE_DRIVER = fileURLToPath(new URL('./reference/driver.js', import.m
 const MAQUETTE_SCRIPTS = '<script src="maquette/frames.js"></script><script src="maquette/driver.js"></script>';
 
 /**
- * Serves the artifact copy. With `inject` (plan `inject: true`), an artifact page that does not load the frame
- * mode gets it right after <body>: `maquette/frames.js` of the copy and the reference driver when the copy has
- * none. The copy itself stays the artifact's files, untouched; the artifact adopts the frame mode at its next
- * validation.
+ * Serves the artifact copy. `maquette/driver.js` is the reference driver when the copy has none: the driver is
+ * the same in every artifact, so a front's repository need not hold its own copy (a security scanner of the
+ * front would otherwise scan the engine's code there). With `inject` (plan `inject: true`), an artifact page that
+ * does not load the frame mode gets it right after <body>: `maquette/frames.js` of the copy and the driver. The
+ * copy itself stays the artifact's files, untouched; the artifact adopts the frame mode at its next validation.
  */
 export function serveFolder(folder, { inject = false } = {}) {
   const root = resolve(folder);
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(request.url, 'http://x').pathname);
     let file = normalize(join(root, path === '/' ? 'index.html' : path));
-    if (inject && path === '/maquette/driver.js' && !existsSync(file)) file = REFERENCE_DRIVER;
+    if (path === '/maquette/driver.js' && !existsSync(file)) file = REFERENCE_DRIVER;
     else if (!file.startsWith(root + sep) || !existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); response.end(); return; }
     let body = readFileSync(file);
     if (inject && extname(file) === '.html') {

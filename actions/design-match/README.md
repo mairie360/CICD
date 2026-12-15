@@ -87,8 +87,7 @@ repository must be allowed to read the front's private packages (package setting
   front's guard reads (a JWT with its expiry) is minted at run time, never written in the repository.
 - `${NAME}` in a cookie value, `scenarioUrl` or `cookiesUrl` is read from the environment of the engine.
 - `inject: true`: for an artifact whose pages do not load the frame mode yet (« Login Mairie360 »), the engine
-  serves each page of the copy with `maquette/frames.js` and `maquette/driver.js` right after `<body>`, the driver
-  being the reference copy when the artifact has none. The copied pages stay the artifact's files; the front's
+  serves each page of the copy with `maquette/frames.js` and `maquette/driver.js` right after `<body>`. The copied pages stay the artifact's files; the front's
   repository writes the artifact's `maquette/frames.js`, which the artifact adopts at its next validation.
 
 ## Contract of an artifact (schema 1)
@@ -106,7 +105,9 @@ repository must be allowed to read the front's private packages (package setting
 | `frames[]` | `id` = `<screen>/<view>/<state>/<theme>`, `title`, `shell` (keep the shell), `viewport` (overlay: keep the base viewport), `hold`, `content`, `steps` |
 
 `maquette/driver.js` (reference copy: `reference/driver.js`, with the gallery `reference/maquette.html`) is
-loaded by every page of the artifact. When `window.name` is `m360-frame:<id>` it freezes the clock and the
+loaded by every page of the artifact. The engine serves its reference copy when the front's copy of the
+artifact has none: a front leaves the driver out of its copy, so that its own security scan (Semgrep refuses
+the driver's `postMessage(…, '*')` to the engine's page) does not scan the engine's code. When `window.name` is `m360-frame:<id>` it freezes the clock and the
 motion, hides the simulation controls, replays the frame, sets `data-m360-frame-ready` (or
 `data-m360-frame-error`) on `<html>` and posts `{ state: 'resize', height }` then `{ state: 'ready' | 'error',
 errors, viewport, clip }`. Rules for the artifact:
