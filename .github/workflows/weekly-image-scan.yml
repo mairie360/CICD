@@ -1,0 +1,68 @@
+name: Weekly image scan
+
+# The images already published (`dev`, `staging`, `latest`) are scanned every week, as a
+# CVE comes out without any commit to rerun the scan of release-dev. Accepted risks stay in the
+# `.trivyignore` of the service repository. A new published service is added to the matrix.
+on:
+  schedule:
+    - cron: "17 5 * * 1" # Monday, UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan ${{ matrix.repo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: Auth_API
+            images: auth-api
+          - repo: Mairie360_API
+            images: mairie360-api
+          - repo: Compliance_API
+            images: compliance-api
+          - repo: Mairie360_BFF
+            images: bff-mairie360
+          - repo: Login_Web_Service
+            images: login-front
+          - repo: Mairie360_Web_Service
+            images: mairie360-front
+          - repo: Database
+            images: database liquibase-migrations
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout the accepted risks of the service
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/${{ matrix.repo }}
+          path: service
+          sparse-checkout: .trivyignore
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Scan the published images
+        uses: ./actions/security/image-scan
+        with:
+          images: ${{ matrix.images }}
+          ignore_dir: service
+
+  notify-cicd-failure:
+    name: Notify n8n on failure
+    if: failure()
+    needs: scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Notify n8n
+        uses: ./actions/notify/cicd-failure
+        with:
+          n8n_webhook_secret: ${{ secrets.N8N_WEBHOOK_SECRET }}

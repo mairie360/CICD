@@ -273,6 +273,19 @@ workflow per environment, each calling a reusable workflow of this repo. No imag
 | Environment | `Staging` | `Prod` |
 | Publishes | `staging-<sha>` / `staging`, `@mairie360/<name>-openapi@0.0.0-staging.<sha>` (APIs: 7 chars, BFFs: 40) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>` |
 
+**One ZAP / k6 job per module (MAIR-1406).** A repo whose scans run in several self-contained passes
+(the merged API, BFF and front, one pass per module or section) lists them in an executable
+`scripts/test-modules.sh <zap|k6>`, one name per line (`[a-z0-9-]+`, `all` is reserved). The `modules`
+job of `promote-staging.yml` runs it on the promoted commit (`actions/promote/test-modules`; plain
+runner: bash, git, node, python3, no Docker, no `node_modules`), and `security_tests` /
+`performance_tests` become a matrix over that list (`fail-fast: false`, job `… (<module>)`) with
+`TEST_MODULES=<module>` in the job env: the repo's `security_test.sh` / `performance_test.sh` run
+that module only, and with `TEST_MODULES` unset they still run every module in a row, as they do
+locally. Without the script the gate keeps one job (`all`, `TEST_MODULES` empty: a consumer script must
+treat empty and unset alike); an empty list skips
+the gate. Each module starts its own stack, so its pass must stay self-contained (its own seed, the
+coverage gate on the operations it owns).
+
 Prod computes the version with a semantic-release dry run on the promoted commit, which is usually
 behind main's tip (Renovate keeps merging): `actions/promote/next-version` pushes the commit as
 `main` to a local bare mirror and points the repository URL at it (`url.<mirror>.insteadOf`), so
@@ -300,6 +313,33 @@ build: contracts are only bumped when the code needs a new route or field), and 
 `${UPSTREAM_TAG:-dev}`, or an existing `X.Y.Z` tag (a `dev-<sha>` tag passes only with the digest
 of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
 pin and a table in the job summary.
+
+### Gates on every main push (`main_gates`)
+
+With `main_gates: true`, `APIs_cicd.yml` and `frontend-cicd.yml` call `main-gates.yml` after
+`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>:dev-<sha>`, one ZAP / k6 job per
+module, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
+built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `promote-staging.yml`.
+
+```yaml
+    with:
+      package_name: my-api
+      cicd_version: vX.Y.Z
+      main_gates: true
+      # gates_stack: bffs
+```
+
+The gates do not delay the dev image, but a failed one turns the run red, so `promote-staging`
+refuses the commit. When two merges follow each other, only the last one is tested: a push that is
+no longer the tip of `main` runs no gate, and running older gates end `cancelled`, which keeps that commit promotable (its gates run again at promotion).
+
+### Weekly scan of the published images (`weekly-image-scan.yml`)
+
+Every Monday this repository scans with Trivy the `dev`, `staging` and `latest` images of each
+service (`actions/security/image-scan`), honouring the service's `.trivyignore`. A fixable
+HIGH / CRITICAL vulnerability, or a scan error, turns the run red and is sent to n8n. Run it by hand
+with `gh workflow run weekly-image-scan.yml -R mairie360/CICD`. Add a new published service to its
+matrix.
 
 ### Test stacks follow the stage (`UPSTREAM_TAG`, MAIR-998)
 

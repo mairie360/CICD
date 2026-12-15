@@ -65,8 +65,26 @@ jobs:
       - name: Test the pins of this repository's workflows
         run: python3 -m unittest discover -s tests/pins -v
 
+      - name: Test the supply-chain guards
+        run: python3 -m unittest discover -s tests/supply_chain -v
+
       - name: Test the promotion commit resolution
         run: python3 -m unittest discover -s actions/promote/resolve/tests -v
+
+      # MAIR-1406: the ZAP and k6 gates of promote-staging run one job per module.
+      - name: Test the listing of the ZAP and k6 modules
+        run: python3 -m unittest discover -s actions/promote/test-modules/tests -v
+
+      # MAIR-1413: the unit tests of APIs_cicd.yml run one job per crate, with two shared Rust caches.
+      - name: Test the listing of the crates and the unit-test matrix
+        run: python3 -m unittest discover -s actions/unit-tests/rust-crates/tests -v
+
+      # Opt-in integration, ZAP and k6 gates of every main push.
+      - name: Test the wiring of the main gates
+        run: python3 -m unittest discover -s tests/main_gates -v
+
+      - name: Test the weekly scan of the published images
+        run: python3 -m unittest discover -s actions/security/image-scan/tests -v
 
       # MAIR-998: the test stacks follow the moving tag of the stage; their digests are logged.
       - name: Upstream images action tests
@@ -119,10 +137,12 @@ jobs:
       - name: Test the secret-scan range and flags
         run: python3 -m unittest discover -s actions/security/gitleaks/tests -v
 
-  # MAIR-542: audit of the workflows (unpinned actions, template injection, excessive permissions).
-  # Non-blocking for now: findings are reported in the log until the existing ones are triaged.
+  # MAIR-542 / MAIR-1193 (control C-07): audit of the workflows (unpinned actions, template
+  # injection, excessive permissions). Blocking at the High severity: a new High finding fails the
+  # PR. The reviewed High findings are justified in `.github/zizmor.yml`; Medium / Low stay reported
+  # (persona=regular, below) and are triaged over time, without hiding a new High.
   zizmor:
-    name: zizmor workflow audit (non-blocking)
+    name: zizmor workflow audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -130,13 +150,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Audit workflows and composite actions
-        run: |
-          # Neither an install failure nor the findings fail the job until the existing ones are triaged: a red check would hide real failures.
-          {
-            pip install --user --quiet zizmor==1.5.2 \
-              && "$HOME/.local/bin/zizmor" --no-progress --persona=regular .github/workflows actions
-          } || echo "::warning::zizmor could not run or reported findings (non-blocking, see the log above)"
+      - name: Install zizmor
+        run: pip install --user --quiet zizmor==1.5.2
+
+      - name: Audit workflows and composite actions (blocking at High)
+        run: '"$HOME/.local/bin/zizmor" --no-progress --persona=regular --min-severity=high .github/workflows actions'
+
+      - name: Report the Medium / Low findings (non-blocking)
+        if: always()
+        run: '"$HOME/.local/bin/zizmor" --no-progress --persona=regular .github/workflows actions || true'
 
   frontend-exception-security:
     name: frontend dev exception source scans
@@ -173,7 +195,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
@@ -221,7 +243,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
