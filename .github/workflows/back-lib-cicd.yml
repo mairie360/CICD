@@ -229,22 +229,30 @@ jobs:
           NEW_VERSION: ${{ steps.set_tag.outputs.new_release_version }}
           GH_TOKEN: ${{ steps.generate_token.outputs.token }}
         # `main` only accepts changes through a pull request, so the bump goes
-        # through a short-lived branch that is squash-merged right away. The
-        # `[skip ci]` subject keeps the merge from starting another release.
+        # through a short-lived branch, squash-merged by GitHub's auto-merge.
+        # [CHANGEMENT] The branch commit carries no `[skip ci]`: it is the head of
+        # the pull request, and `[skip ci]` there kept the checks `main` requires
+        # from ever running, so the immediate merge was refused at every release
+        # (bffs_lib #80, #87). The pull request runs them (the branch is pushed with
+        # the release app token, which starts workflows), `--auto` merges once they
+        # pass, and only the squash subject keeps `[skip ci]`, so the merge does not
+        # start another release. The calling repo must allow auto-merge; the branch
+        # goes with the repo's "delete branch on merge" setting (`--delete-branch`
+        # is not used with `--auto`).
         run: |
           BRANCH="chore/release-bump-$NEW_VERSION"
-          SUBJECT="chore(release): bump version to $NEW_VERSION [skip ci]"
+          TITLE="chore(release): bump version to $NEW_VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock
           if ! git diff --cached --quiet; then
             git switch -c "$BRANCH"
-            git commit -m "$SUBJECT"
+            git commit -m "$TITLE"
             git push origin "$BRANCH"
             PR_URL=$(gh pr create --base main --head "$BRANCH" \
-              --title "chore(release): bump version to $NEW_VERSION" \
+              --title "$TITLE" \
               --body "Automatic version bump after publishing $NEW_VERSION to crates.io.")
-            gh pr merge "$PR_URL" --squash --delete-branch --subject "$SUBJECT" --body ""
+            gh pr merge "$PR_URL" --auto --squash --subject "$TITLE [skip ci]" --body ""
           fi
 
   notify-cicd-failure:
