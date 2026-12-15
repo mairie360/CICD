@@ -88,6 +88,13 @@ defaults:
 # no commit; actions/integration/upstream-images logs the digests in the job summary.
 env:
   UPSTREAM_TAG: dev
+# Jobs without their own `permissions` (lint, build, tests running the pull request's code,
+# failure notification) get a read-only token instead of inheriting the caller job's write
+# scopes, which only the release jobs (main only) need and request explicitly.
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   # ==========================================================================
   # CI

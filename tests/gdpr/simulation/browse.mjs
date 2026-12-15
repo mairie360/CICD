@@ -95,8 +95,10 @@ export function sameDestination(asked, ended) {
 // captures; `recordPage(browser, url, { cookies })` is tests/gdpr/privacy's. Returns
 // { results, states, console, storage } (states in evaluatePrivacy's shape); no value is logged.
 export async function browsePersona(section, { browser, persona, context, recordPage, log = () => {} }) {
+  // A `__Host-` / `__Secure-` cookie is refused by the browser unless it is Secure (kept on http://localhost).
   const cookies = Object.entries(section.cookies).map(([name, value]) => ({
     name, value: render(value, context), url: section.target, httpOnly: true, sameSite: "Strict",
+    ...(/^__(Host|Secure)-/.test(name) ? { secure: true } : {}),
   }));
   const results = [];
   const states = [];
