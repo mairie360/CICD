@@ -133,7 +133,8 @@
         });
       })(rules);
     });
-    var computed = getComputedStyle(document.documentElement);
+    // Read on <body>: it inherits the variables of :root, and the lib declares some on `body.mairie-ui`.
+    var computed = getComputedStyle(document.body);
     var probe = document.createElement('span');
     probe.style.position = 'absolute';
     probe.style.visibility = 'hidden';
