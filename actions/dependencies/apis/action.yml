@@ -9,12 +9,13 @@ runs:
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-    # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
-    # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
-    - name: Rust Cache
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+    # [CHANGEMENT] MAIR-1413: no Rust cache. This job compiles nothing: restoring a compiled cache
+    # (0.5 to 1.8 GB) to run `cargo fetch` costs more than the fetch, and its own cache only held the
+    # cargo-audit binary, which now comes prebuilt.
+    - name: Install cargo-audit
+      uses: taiki-e/install-action@e69b7c43b3048e1a85079189804787fb0c941f13 # cargo-llvm-cov
       with:
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        tool: cargo-audit
 
     - name: Download Dependencies
       shell: bash
@@ -22,6 +23,4 @@ runs:
 
     - name: Security Audit (cargo-audit)
       shell: bash
-      run: |
-        cargo install cargo-audit --locked
-        cargo audit
+      run: cargo audit

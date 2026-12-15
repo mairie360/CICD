@@ -36,6 +36,16 @@ on:
         type: string
         default: "main"
         description: "Ref of mairie360/Database whose gdpr/inventory.yaml the GDPR contract check reads (MAIR-291)"
+      main_gates:
+        required: false
+        type: boolean
+        default: false
+        description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
+      gates_stack:
+        required: false
+        type: string
+        default: "apis"
+        description: "Stack of the main gates: apis | bffs (a BFF built by this workflow passes bffs, like in promote-staging)"
     secrets:
       # [CHANGEMENT] Claude key of the AI reviews (low-quota org secret, the only Claude key a
       # pull request run receives); without it the AI parts are skipped.
@@ -158,13 +168,47 @@ jobs:
       - name: Generate the OpenAPI spec
         uses: ./cicd-repo/actions/build/apis
 
-  unit_test:
-    name: Unit tests
+  # [NOUVEAU] MAIR-1413: the workspace members of the repo (`cargo metadata --no-deps`), one unit-test
+  # job each; ["all"] for a single-crate repo (one job, `cargo cov` unchanged). Needs nothing: it
+  # runs beside `dependencies` and `lint`, off the critical path.
+  unit_test_crates:
+    name: List the crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      crates: ${{ steps.list.outputs.crates }}
+      saver: ${{ steps.list.outputs.saver }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: List the crates
+        id: list
+        uses: ./cicd-repo/actions/unit-tests/rust-crates
+
+  # [CHANGEMENT] MAIR-1413: one job per crate, in parallel (the crates' test suites used to run one
+  # after the other in a single `cargo cov`). Each one tests and reports its crate only and uploads
+  # it to Codecov under the crate's flag. Only the root package's job writes the coverage cache, on
+  # main (it depends on every other crate, so it compiles the largest dependency set).
+  unit_test_crate:
+    name: Unit tests (${{ matrix.crate }})
     runs-on: ubuntu-latest
     # [CHANGEMENT] Dépend de `lint` et non de `build` : le job ne consomme pas l'artefact
     # de build et recompile de toute façon en mode instrumenté. Il tourne donc en parallèle
     # de `build`. Les tests unitaires ne sont exécutés qu'une seule fois, via `cargo cov`.
-    needs: lint
+    needs: [lint, unit_test_crates]
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.unit_test_crates.outputs.crates) }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -183,6 +227,27 @@ jobs:
         uses: ./cicd-repo/actions/unit-tests/apis
         with:
           codecov_token: ${{ secrets.CODECOV_TOKEN }}
+          crate: ${{ matrix.crate }}
+          save_cache: ${{ github.ref == 'refs/heads/main' && matrix.crate == needs.unit_test_crates.outputs.saver }}
+
+  # [CHANGEMENT] MAIR-1413: the `Unit tests` check the rulesets require, and what `release-dev`
+  # needs: green only when every crate job is.
+  unit_test:
+    name: Unit tests
+    if: ${{ !cancelled() }}
+    needs: [unit_test_crates, unit_test_crate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every crate passed
+        env:
+          LIST: ${{ needs.unit_test_crates.result }}
+          CRATES: ${{ needs.unit_test_crate.result }}
+        run: |
+          if [ "$LIST" != 'success' ] || [ "$CRATES" != 'success' ]; then
+            echo "::error::Unit tests: crate listing $LIST, crate jobs $CRATES (see the failed 'Unit tests (<crate>)' job)"
+            exit 1
+          fi
 
   release-dev:
     if: github.ref == 'refs/heads/main'
@@ -244,6 +309,21 @@ jobs:
           spec_file: ${{ runner.temp }}/openapi/openapi.json
 
 
+  # Opt-in gates on the image just released. They do not delay it, but a failure turns
+  # the run red, and promote-staging refuses the commit.
+  main_gates:
+    name: Main gates
+    if: inputs.main_gates && github.ref == 'refs/heads/main'
+    needs: release-dev
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/main-gates.yml
+    with:
+      stack: ${{ inputs.gates_stack }}
+      cicd_version: ${{ inputs.cicd_version }}
+      image_ref: ${{ needs.release-dev.outputs.image }}:dev-${{ needs.release-dev.outputs.sha_tag }}
+
   # [NOUVEAU] MAIR-291: the responses of the OpenAPI contract carry no credentials column of the
   # GDPR inventory (actions/security/gdpr-contract). A check job of every event: `release-dev` does
   # not need it, but promote-staging refuses a commit whose main run has a failed job (MAIR-494).
@@ -290,8 +370,11 @@ jobs:
       - security_sast
       - lint
       - build
+      - unit_test_crates
+      - unit_test_crate
       - unit_test
       - release-dev
+      - main_gates
       - gdpr_contract
     runs-on: ubuntu-latest
     steps:

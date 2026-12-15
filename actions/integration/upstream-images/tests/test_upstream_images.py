@@ -62,7 +62,8 @@ STACK_ACTIONS = ['integration/apis', 'integration/bffs', 'security/apis', 'secur
 class WiringTest(unittest.TestCase):
     def test_each_workflow_tests_against_its_stage(self):
         for workflow, tag in {'APIs_cicd.yml': 'dev', 'BFFs-cicd.yml': 'dev', 'frontend-cicd.yml': 'dev',
-                              'frontend-isolated-qa.yml': 'dev', 'promote-staging.yml': 'staging',
+                              'frontend-isolated-qa.yml': 'dev', 'main-gates.yml': 'dev',
+                              'promote-staging.yml': 'staging',
                               'promote-prod.yml': 'latest'}.items():
             text = (ROOT / '.github' / 'workflows' / workflow).read_text()
             self.assertIn('\nenv:\n  UPSTREAM_TAG: {}\n'.format(tag), text, workflow)
