@@ -87,9 +87,14 @@ export function compareTexts(artifactTexts, frontTexts) {
 }
 
 /** --mairie-* variables declared on both sides with another value, or on one side only. */
+// Both captures stop the motion, each its own way (the artifact's driver, the front's reduced motion): the
+// duration tokens differ by construction.
+const MOTION_VARIABLES = /^--mairie-(motion-|ease-|tooltip-delay)/;
+
 export function compareVariables(artifact = {}, front = {}) {
   const differ = [];
   for (const name of Object.keys(artifact)) {
+    if (MOTION_VARIABLES.test(name)) continue;
     if (name in front && artifact[name].replace(/\s+/g, '').toLowerCase() !== front[name].replace(/\s+/g, '').toLowerCase()) differ.push({ name, artifact: artifact[name], front: front[name] });
   }
   const onlyArtifact = Object.keys(artifact).filter(name => !(name in front));

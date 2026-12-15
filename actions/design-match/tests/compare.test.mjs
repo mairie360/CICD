@@ -47,6 +47,8 @@ test('pairs repeated texts one to one', () => {
 test('compares the --mairie-* variables', () => {
   assert.deepEqual(compareVariables({ '--mairie-shadow': '0 1px 2px rgb(0 0 0 / 6%)', '--mairie-text': '#383f51' }, { '--mairie-shadow': '0 1px 2px rgb(0 0 0 / 5%)', '--mairie-text': '#383F51' }),
     { differ: [{ name: '--mairie-shadow', artifact: '0 1px 2px rgb(0 0 0 / 6%)', front: '0 1px 2px rgb(0 0 0 / 5%)' }], onlyArtifact: [] });
+  // Both captures stop the motion: its tokens are not compared.
+  assert.deepEqual(compareVariables({ '--mairie-motion-base': '240ms', '--mairie-tooltip-delay': '0ms' }, { '--mairie-motion-base': '0ms', '--mairie-tooltip-delay': '0s' }).differ, []);
 });
 
 const compared = (ratio, mismatches) => ({ id: 'a/b/c/d', pixels: { ratio, size: { artifact: { w: 1, h: 1 }, front: { w: 1, h: 1 } } }, texts: { common: 3, mismatches: Array(mismatches).fill({}), onlyArtifact: [], onlyFront: [], byComponent: {} } });
@@ -63,6 +65,11 @@ test('fails in blocking mode over a threshold or on a frame in error, never on a
   assert.equal(verdict([{ id: 'x', artifactError: 'boom' }], { mode: 'blocking', ...thresholds }).pass, false);
   assert.equal(verdict([{ id: 'x', skipped: 'pas servi' }, { id: 'y', unmapped: true }], { mode: 'blocking', ...thresholds }).pass, true);
   assert.equal(frameStatus({ id: 'x', frontError: 'timeout' }, thresholds), 'front-error');
+  // A step of the plan the front did not play: the comparison is not the frame's state.
+  const unplayed = { ...compared(0, 0), frontWarnings: ['step 1: not found: main [role=tab] «Sécurité»'] };
+  assert.equal(frameStatus(unplayed, thresholds), 'front-steps');
+  assert.equal(verdict([unplayed], { mode: 'blocking', ...thresholds }).pass, false);
+  assert.match(summary({ results: [unplayed], contract: { schema: 1, warnings: [] }, options: { mode: 'informative', ...thresholds }, verdict: { pass: true, failing: 1 } }), /étape du plan non jouée sur le front : step 1: not found/);
 });
 
 test('writes the version of the artifact and one line per frame in the summary', () => {

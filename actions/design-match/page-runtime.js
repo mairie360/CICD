@@ -134,9 +134,27 @@
       })(rules);
     });
     var computed = getComputedStyle(document.documentElement);
+    var probe = document.createElement('span');
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    document.body.appendChild(probe);
     var out = {};
-    Object.keys(names).sort().forEach(function (name) { out[name] = computed.getPropertyValue(name).trim(); });
+    Object.keys(names).sort().forEach(function (name) { out[name] = normalize(probe, computed.getPropertyValue(name).trim()); });
+    probe.remove();
     return out;
+  }
+  // The same value written two ways (#fff and #ffffff, a shadow colour in hex or rgb(), 0s and 0ms) is one value:
+  // the browser's own serialization is compared, not the text of the sheets.
+  function normalize(probe, value) {
+    if (!value) return value;
+    var time = /^(-?[\d.]+)(m?s)$/.exec(value);
+    if (time) return (parseFloat(time[1]) * (time[2] === 's' ? 1000 : 1)) + 'ms';
+    var property = CSS.supports('color', value) ? 'color' : CSS.supports('box-shadow', value) ? 'box-shadow' : null;
+    if (!property) return value;
+    probe.style.setProperty(property, value);
+    var serialized = getComputedStyle(probe).getPropertyValue(property);
+    probe.style.removeProperty(property);
+    return serialized || value;
   }
   window.__designMatch = { play: play, overflow: overflow, clip: clip, measure: measure, variables: variables, quiet: quiet };
 })();

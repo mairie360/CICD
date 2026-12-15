@@ -18,19 +18,21 @@ export function frameStatus(result, thresholds) {
   if (result.unmapped) return 'unmapped';
   if (result.artifactError) return 'artifact-error';
   if (result.frontError) return 'front-error';
+  // A step of the plan the front did not play: the capture is not the state of the frame.
+  if (result.frontWarnings?.length) return 'front-steps';
   const over = result.pixels.ratio > thresholds.maxPixelRatio || result.texts.mismatches.length > thresholds.maxTextMismatches;
   return over ? 'over' : 'compared';
 }
 
 export function verdict(results, { mode, maxPixelRatio, maxTextMismatches }) {
   const statuses = results.map(result => frameStatus(result, { maxPixelRatio, maxTextMismatches }));
-  const failing = statuses.filter(status => ['over', 'artifact-error', 'front-error'].includes(status)).length;
+  const failing = statuses.filter(status => ['over', 'artifact-error', 'front-error', 'front-steps'].includes(status)).length;
   return { failing, pass: mode !== 'blocking' || failing === 0 };
 }
 
 const LABEL = {
   compared: 'sous le seuil', over: 'au-dessus du seuil', 'artifact-error': 'frame de l’artefact en erreur',
-  'front-error': 'front non capturé', skipped: 'non comparée (plan)', unmapped: 'absente du plan',
+  'front-error': 'front non capturé', 'front-steps': 'étape du plan non jouée sur le front', skipped: 'non comparée (plan)', unmapped: 'absente du plan',
 };
 
 /** Markdown of the job summary. */
@@ -50,8 +52,8 @@ export function summary({ results, contract, options, verdict: decision, artifac
   lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
   for (const result of results) {
     const status = frameStatus(result, options);
-    if (['skipped', 'unmapped', 'artifact-error', 'front-error'].includes(status)) {
-      const why = result.skipped ?? result.artifactError ?? result.frontError ?? '';
+    if (['skipped', 'unmapped', 'artifact-error', 'front-error', 'front-steps'].includes(status)) {
+      const why = result.skipped ?? result.artifactError ?? result.frontError ?? result.frontWarnings?.join(' · ') ?? '';
       lines.push(`| \`${cell(result.id)}\` | – | – | – | – | ${LABEL[status]}${why ? ` : ${cell(why)}` : ''} |`);
       continue;
     }
