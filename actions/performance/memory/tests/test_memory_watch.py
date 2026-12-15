@@ -135,6 +135,17 @@ class Capping(unittest.TestCase):
         self.assertEqual(capped, {})
         self.assertEqual(mw.to_cap({"a1": ("api-1", TARGET)}, capped, TARGET), ["a1"])
 
+    def test_mair_1340_a_cap_that_never_succeeds_fails_the_verdict(self):
+        self.fake({"update": (1, "")})
+        st = state(**{"api-1": {"image": TARGET, "peak_mib": 10.0, "target": True}})
+        mw.cap({}, "a1" * 8, "api-1", TARGET, "384m", st)
+        self.assertEqual(len(mw.verdict(st, 384)), 1)
+        self.assertIn("never got its 384 MiB cap", mw.verdict(st, 384)[0])
+        # A later successful retry clears it.
+        self.fake({"update": (0, "")})
+        mw.cap({}, "a1" * 8, "api-1", TARGET, "384m", st)
+        self.assertEqual(mw.verdict(st, 384), [])
+
     def test_mair_1340_a_successful_docker_update_is_recorded_once(self):
         self.fake({"update": (0, "")})
         capped = {}

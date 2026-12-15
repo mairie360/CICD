@@ -77,7 +77,10 @@ def verdict(state, budget_mib):
         return []
     if not targets:
         return [f"the container of {state['target']} was never seen: no memory was measured"]
-    failures = []
+    failures = [
+        f"container {cid[:12]} of {state['target']} never got its {budget_mib} MiB cap: its memory was not limited"
+        for cid in state.get("cap_failed", [])
+    ]
     for name, entry in sorted(targets.items()):
         if entry.get("oom_killed"):
             failures.append(f"{name} was OOM-killed under its {budget_mib} MiB limit")
@@ -135,14 +138,20 @@ def docker(*args):
     return out if code == 0 else ""
 
 
-def cap(capped, cid, name, image, limit):
+def cap(capped, cid, name, image, limit, state=None):
     """Caps a container of the image under test. It is recorded as capped only when
     `docker update` succeeded, so a failed cap is retried at the next poll and never reported
-    as a capped measurement."""
+    as a capped measurement; while it has not succeeded the container is listed in the state's
+    `cap_failed`, which fails the verdict."""
+    failed = state.setdefault("cap_failed", []) if state is not None else []
     code, _ = docker_run("update", "--memory", limit, "--memory-swap", limit, cid)
     if code == 0:
         capped[cid] = (name, image)
+        if cid in failed:
+            failed.remove(cid)
         return True
+    if cid not in failed:
+        failed.append(cid)
     print(f"::warning title=Memory cap::docker update failed for {name}, retried at the next poll", flush=True)
     return False
 
@@ -183,7 +192,7 @@ def sample(args):
             cid, name, image = (line.split("\t") + ["", ""])[:3]
             containers[cid] = (name, image)
         for cid in to_cap(containers, capped, args.target):
-            cap(capped, cid, *containers[cid], limit)
+            cap(capped, cid, *containers[cid], limit, state)
         images = dict(containers.values())
         for line in docker("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}").splitlines():
             name, _, usage = line.partition("\t")
@@ -197,6 +206,9 @@ def sample(args):
             if not running:
                 break
             time.sleep(0.1)
+    # An OOM kill between the last poll and the end of the load test.
+    mark_oom_killed(state, capped, args.target)
+    save(args.state, state)
     return 0
 
 
