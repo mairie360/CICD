@@ -2,8 +2,9 @@ name: "Dynamic security tests (APIs)"
 description: >-
   OWASP ZAP scan of a Rust API through the consumer's `security_test.sh`, with the OpenAPI coverage
   gate (`tests/zap/zap_hooks.py`) (`integration_and_security` job of APIs_cicd.yml). Runs against
-  the published `dev-<sha_tag>` image given in `image_ref`. The caller logs in to GHCR first, keeps
-  the 15 min step timeout on the step that uses this action and dumps the container logs on failure
+  the published `dev-<sha_tag>` image given in `image_ref`. The caller logs in to GHCR first, bounds
+  it with its job timeout (60 min since MAIR-1391, no step timeout: one pass per module of the
+  single business API) and dumps the container logs on failure
   (`integration/container-logs`).
 
 inputs:

@@ -1,0 +1,285 @@
+name: Main gates
+
+# The integration, ZAP and k6 gates of a `main` push, on the `dev-<sha>` image release-dev
+# has just published. Called by APIs_cicd.yml and frontend-cicd.yml when the repo sets `main_gates`.
+# Same jobs as the gates of promote-staging.yml, against the neighbours' `dev` images instead of their
+# `staging` ones. A failed job turns the main run red, so promote-staging refuses the commit.
+#
+# A push that is no longer the newest one of the branch runs no gate: without this, an older push
+# whose image took longer to build would join the concurrency groups last and cancel the newer one.
+#
+# Each job has its own concurrency group (one per module for the matrices): when two merges follow
+# each other, only the last one is tested. A superseded job ends `cancelled`, not `failure`: the
+# older commit stays promotable, its gates running again at promotion.
+
+on:
+  workflow_call:
+    inputs:
+      stack:
+        required: true
+        type: string
+        description: "Stack of the repo: apis | bffs | fronts"
+      cicd_version:
+        required: true
+        type: string
+        description: "Ref of mairie360/CICD the actions are checked out at"
+      image_ref:
+        required: true
+        type: string
+        description: "Image under test, `<image>:dev-<sha_tag>`"
+      npm_scope:
+        required: false
+        type: string
+        default: "@mairie360"
+        description: "npm scope hosted on GitHub Packages (BFFs)"
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_TAG: dev
+
+jobs:
+  latest:
+    name: Check the commit is still the newest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      newest: ${{ steps.check.outputs.newest }}
+    steps:
+      - name: Compare with the tip of the branch
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Main gates::$BRANCH moved to $tip: its run tests it, no gate here"
+          fi
+
+  # The ZAP and k6 gates run one job per module of the tested repo, in parallel:
+  # `scripts/test-modules.sh zap|k6` lists them; a repo without it keeps one single pass (`all`).
+  modules:
+    name: List the test modules
+    needs: latest
+    if: >-
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      zap: ${{ steps.list.outputs.zap }}
+      k6: ${{ steps.list.outputs.k6 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: List the ZAP and k6 modules
+        id: list
+        uses: ./cicd-repo/actions/promote/test-modules
+
+  # The BFFs run their newman collection here too (`integration/bffs`).
+  integration_tests:
+    name: Integration tests
+    concurrency:
+      group: main-gates-${{ github.repository }}-integration
+      cancel-in-progress: true
+    needs: latest
+    if: >-
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs')
+    runs-on: ubuntu-latest
+    # The BFF stacks pull the database and several API images: 40 min for them, 25 for the APIs.
+    timeout-minutes: ${{ inputs.stack == 'bffs' && 40 || 25 }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Outside the API action so that its 15 min step timeout only covers the test script
+      # (the BFF action logs in itself, like security/bffs).
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Run integration tests via Docker Compose (APIs)
+        if: inputs.stack == 'apis'
+        timeout-minutes: 15
+        uses: ./cicd-repo/actions/integration/apis
+        with:
+          image_ref: ${{ inputs.image_ref }}
+
+      # No step timeout, like the BFF ZAP / k6 steps: the job timeout bounds the stack.
+      - name: Run integration tests via Docker Compose (BFFs)
+        if: inputs.stack == 'bffs'
+        uses: ./cicd-repo/actions/integration/bffs
+        with:
+          image_ref: ${{ inputs.image_ref }}
+          npm_scope: ${{ inputs.npm_scope }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Dump container logs
+        if: failure()
+        uses: ./cicd-repo/actions/integration/container-logs
+
+  security_tests:
+    name: Dynamic Security Tests (OWASP ZAP) (${{ matrix.module }})
+    concurrency:
+      group: main-gates-${{ github.repository }}-zap-${{ matrix.module }}
+      cancel-in-progress: true
+    if: >-
+      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
+      && needs.modules.outputs.zap != '[]'
+    needs: modules
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.zap) }}
+    # One module per job; `all` is the single pass of a repo without a listing.
+    env:
+      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
+    runs-on: ubuntu-latest
+    # 60 min for the BFF and API stacks, 25 for the fronts. The single business API
+    # (MAIR-1233) scans one pass per module (server, core, project, calendar, message,
+    # elearning) in a row, about 2-3 min each: 15 min cut it off (MAIR-1391).
+    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # Full checkout: the API / BFF stacks mount the OpenAPI coverage gate (`cicd-repo/tests/`).
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+
+      # No step timeout, like the BFF step: the job timeout bounds the stack.
+      - name: Run ZAP Security Scan via Docker Compose (APIs)
+        if: inputs.stack == 'apis'
+        uses: ./cicd-repo/actions/security/apis
+        with:
+          image_ref: ${{ inputs.image_ref }}
+
+      - name: Run ZAP Security Scan via Docker Compose (BFFs)
+        if: inputs.stack == 'bffs'
+        uses: ./cicd-repo/actions/security/bffs
+        with:
+          image_ref: ${{ inputs.image_ref }}
+          npm_scope: ${{ inputs.npm_scope }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run ZAP Security Scan via Docker Compose (fronts)
+        if: inputs.stack == 'fronts'
+        timeout-minutes: 15
+        uses: ./cicd-repo/actions/security/fronts
+        with:
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+          target_image: ${{ inputs.image_ref }}
+
+      - name: Dump container logs
+        if: failure()
+        uses: ./cicd-repo/actions/integration/container-logs
+
+  performance_tests:
+    name: Isolated Performance Tests (k6) (${{ matrix.module }})
+    concurrency:
+      group: main-gates-${{ github.repository }}-k6-${{ matrix.module }}
+      cancel-in-progress: true
+    if: >-
+      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
+      && needs.modules.outputs.k6 != '[]'
+    needs: modules
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.k6) }}
+    # One module per job; `all` is the single pass of a repo without a listing.
+    env:
+      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
+    runs-on: ubuntu-latest
+    # Same bounds as the ZAP job: the single business API runs one k6 pass per module
+    # (about 4 min each), so the API stacks get the BFFs' 60 min (MAIR-1391).
+    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+
+      # No step timeout, like the BFF step: the job timeout bounds the stack.
+      - name: Run Performance Tests via Docker Compose (APIs)
+        if: inputs.stack == 'apis'
+        uses: ./cicd-repo/actions/performance/apis
+        with:
+          image_ref: ${{ inputs.image_ref }}
+
+      - name: Run Performance Tests via Docker Compose (BFFs)
+        if: inputs.stack == 'bffs'
+        uses: ./cicd-repo/actions/performance/bffs
+        with:
+          image_ref: ${{ inputs.image_ref }}
+          npm_scope: ${{ inputs.npm_scope }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Performance Tests via Docker Compose (fronts)
+        if: inputs.stack == 'fronts'
+        timeout-minutes: 15
+        uses: ./cicd-repo/actions/performance/fronts
+        with:
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+          target_image: ${{ inputs.image_ref }}
+
+      - name: Dump container logs
+        if: failure()
+        uses: ./cicd-repo/actions/integration/container-logs
