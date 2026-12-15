@@ -30,6 +30,11 @@ on:
         type: boolean
         default: true
         description: "Fail the release on fixable HIGH/CRITICAL vulnerabilities found by Trivy in the image (accepted risks go in .trivyignore)"
+      main_gates:
+        required: false
+        type: boolean
+        default: false
+        description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
     secrets:
       ANTHROPIC_API_KEY:
         required: false
@@ -258,6 +263,21 @@ jobs:
             node_auth_token=NODE_AUTH_TOKEN
           scan_fail_on_findings: ${{ inputs.image_scan_fail_on_findings }}
 
+  # Opt-in ZAP and k6 gates on the image just released. A failure turns the run red,
+  # and promote-staging refuses the commit.
+  main_gates:
+    name: Main gates
+    if: inputs.main_gates && github.ref == 'refs/heads/main'
+    needs: release-dev
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/main-gates.yml
+    with:
+      stack: fronts
+      cicd_version: ${{ inputs.cicd_version }}
+      image_ref: ${{ needs.release-dev.outputs.image }}:dev-${{ needs.release-dev.outputs.sha_tag }}
+
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
@@ -269,6 +289,7 @@ jobs:
       - build
       - test
       - release-dev
+      - main_gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools
