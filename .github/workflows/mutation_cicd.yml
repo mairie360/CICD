@@ -1,0 +1,232 @@
+name: Mutation testing CICD
+
+# Weekly mutation testing of a service or a library (`mutation.yml` of each repo calls this on a
+# weekly night cron and on workflow_dispatch). Not part of any release gate: it measures how well the
+# unit (TU) and integration (TI) tests catch bugs, and `test-audit` reads the result.
+#
+# Result: the artifact `mutation-summary` (mutation-summary.json + mutation-summary.md) of the
+# run, the same shape for Rust (cargo-mutants) and TypeScript (StrykerJS).
+
+on:
+  workflow_call:
+    inputs:
+      cicd_version:
+        required: true
+        type: string
+      stack:
+        required: true
+        type: string
+        description: "rust (cargo-mutants) or node (StrykerJS)"
+      max_parallel:
+        description: "Rust shards running at once (the organisation shares 20 concurrent jobs)"
+        type: number
+        default: 4
+      shards:
+        required: false
+        type: number
+        default: 4
+        description: "rust: number of parallel shards (each one rebuilds the crate per mutant)"
+      rust_tu_args:
+        required: false
+        type: string
+        default: "--lib --bins"
+        description: "rust: cargo test arguments of the unit-test pass"
+      rust_ti_args:
+        required: false
+        type: string
+        default: "--tests"
+        description: "rust: cargo test arguments of the integration pass over the mutants TU missed ('' = no TI pass)"
+      rust_mutants_args:
+        required: false
+        type: string
+        default: ""
+        description: "rust: extra cargo mutants arguments (e.g. --file 'src/jwt_manager/**' for a quick try)"
+      node_mutate:
+        required: false
+        type: string
+        default: '["src/**/*.ts","!src/**/*.d.ts","!src/index.ts"]'
+        description: "node: JSON array of Stryker `mutate` globs"
+      node_suites:
+        required: false
+        type: string
+        default: '[{"name":"jest","testRunner":"jest","layer":"auto"}]'
+        description: "node: JSON array of Stryker runs (name, testRunner jest|vitest|command, layer tu|ti|auto, config)"
+      node_ti_pattern:
+        required: false
+        type: string
+        default: "upstream|integration|startup"
+        description: "node: regex of the test files that are integration tests (layer auto)"
+      node_version:
+        required: false
+        type: string
+        default: "24"
+      timeout_minutes:
+        required: false
+        type: number
+        default: 340
+    secrets: {}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  prepare:
+    name: Shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.matrix.outputs.shards }}
+    steps:
+      - name: List the shards
+        id: matrix
+        env:
+          STACK: ${{ inputs.stack }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          case "$STACK" in rust|node) ;; *) echo "::error::stack must be rust or node, got '$STACK'"; exit 1 ;; esac
+          if ! [[ "$SHARDS" =~ ^[0-9]+$ ]] || [ "$SHARDS" -lt 1 ] || [ "$SHARDS" -gt 64 ]; then
+            echo "::error::shards must be between 1 and 64, got '$SHARDS'"; exit 1
+          fi
+          echo "shards=$(seq 0 $((SHARDS - 1)) | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  rust:
+    name: cargo-mutants (shard ${{ matrix.shard }})
+    if: inputs.stack == 'rust'
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    strategy:
+      max-parallel: ${{ inputs.max_parallel }}
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Mutation testing
+        uses: ./cicd-repo/actions/mutation/rust
+        with:
+          shard: ${{ matrix.shard }}
+          shards: ${{ inputs.shards }}
+          tu_args: ${{ inputs.rust_tu_args }}
+          ti_args: ${{ inputs.rust_ti_args }}
+          mutants_args: ${{ inputs.rust_mutants_args }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          records_path: ${{ runner.temp }}/records.json
+
+      - name: Upload the shard's records
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutation-records-rust-${{ matrix.shard }}
+          path: ${{ runner.temp }}/records.json
+          retention-days: 7
+
+      # The raw cargo-mutants output (diffs and logs of each mutant) helps to see why one survived.
+      - name: Upload the raw cargo-mutants output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutation-raw-rust-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/tu/mutants.out
+            ${{ runner.temp }}/ti/mutants.out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  node:
+    name: StrykerJS
+    if: inputs.stack == 'node'
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Mutation testing
+        uses: ./cicd-repo/actions/mutation/node
+        with:
+          node_version: ${{ inputs.node_version }}
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+          mutate: ${{ inputs.node_mutate }}
+          suites: ${{ inputs.node_suites }}
+          ti_pattern: ${{ inputs.node_ti_pattern }}
+          records_path: ${{ runner.temp }}/records.json
+
+      - name: Upload the records
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutation-records-node-0
+          path: ${{ runner.temp }}/records.json
+          retention-days: 7
+
+      - name: Upload the Stryker reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutation-raw-node
+          path: ${{ runner.temp }}/stryker/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    name: Mutation summary
+    # Every shard must have run: a summary over some of them would show a score of a part.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.rust.result == 'success' || needs.node.result == 'success') }}
+    needs: [prepare, rust, node]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      - name: Download the records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: mutation-records-*
+          path: records
+
+      - name: Summarise
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          STACK: ${{ inputs.stack }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p out
+          # One artifact lands straight in records/, several in one directory each.
+          mapfile -t records < <(find records -name records.json | sort)
+          python3 cicd-repo/actions/mutation/report/mutation_report.py summary \
+            --repo "$REPO" --sha "$SHA" --stack "$STACK" --date "$(date -u +%F)" --run-url "$RUN_URL" \
+            --out out/mutation-summary.json --markdown out/mutation-summary.md "${records[@]}"
+          cat out/mutation-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutation-summary
+          path: out
+          retention-days: 90

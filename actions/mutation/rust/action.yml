@@ -1,0 +1,136 @@
+name: "Mutation testing (Rust, cargo-mutants)"
+description: >-
+  One shard of the weekly mutation run of a Rust crate. Two passes so that each mutant is
+  attributed to a test layer: the TU pass (`cargo test <tu_args>`, default the unit tests of the
+  library and binaries) tests every mutant of the shard; the TI pass (`cargo test <ti_args>`,
+  default every test target, including `tests/*.rs` on testcontainers) only re-tests the mutants
+  the unit tests missed. Writes the normalised records of the shard to `records_path`
+  (`mutation_report.py`, `mutation_cicd.yml` merges the shards).
+
+inputs:
+  shard:
+    description: "0-based index of this shard"
+    required: true
+  shards:
+    description: "Number of shards"
+    required: true
+  tu_args:
+    description: "Arguments of `cargo test` for the TU pass (after `--` of cargo mutants)"
+    required: false
+    default: "--lib --bins"
+  ti_args:
+    description: "Arguments of `cargo test` for the TI pass; empty skips the TI pass"
+    required: false
+    default: "--tests"
+  mutants_args:
+    description: "Extra arguments of `cargo mutants` for both passes (e.g. --file 'src/jwt_manager/**')"
+    required: false
+    default: ""
+  timeout_multiplier:
+    description: "cargo-mutants --timeout-multiplier (mutant timeout = baseline time x this)"
+    required: false
+    default: "4"
+  github_token:
+    description: "Token that pulls the ghcr.io images the integration tests start"
+    required: true
+  records_path:
+    description: "Where the records of the shard are written"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+    - name: Rust Cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+    - name: Install cargo-mutants
+      uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-mutants
+      with:
+        tool: cargo-mutants
+
+    # The integration tests start the ghcr.io/mairie360 database images through testcontainers.
+    - name: Log in to GHCR
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.github_token }}
+      run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+    # A TI pass whose own baseline fails would waste the hours the TU pass took: fail fast, and
+    # warm the build cache at the same time.
+    - name: Integration tests pass unmutated
+      if: inputs.ti_args != ''
+      shell: bash
+      env:
+        TI_ARGS: ${{ inputs.ti_args }}
+        MUTANTS_ARGS: ${{ inputs.mutants_args }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
+      run: |
+        # Same features and packages as the mutation passes: the baseline must build what they build.
+        mapfile -t cargo_args < <(python3 "$SCRIPT" cargo-args --base .cargo/mutants.toml "$MUTANTS_ARGS")
+        mapfile -t ti_args < <(python3 "$SCRIPT" split-args "$TI_ARGS")
+        cargo test "${cargo_args[@]}" "${ti_args[@]}"
+
+    # --copy-vcs: some repo tests read the git index (`git ls-files`), which the copied tree needs.
+    # cargo-mutants exits 0 (all caught), 2 (missed mutants) or 3 (timeouts) on a usable run; 1 is
+    # a usage error and 4 a failing baseline.
+    - name: TU pass
+      shell: bash
+      env:
+        # No debuginfo: it is the bulk of the link time paid again for every mutant.
+        CARGO_PROFILE_DEV_DEBUG: 0
+        CARGO_PROFILE_TEST_DEBUG: 0
+        TU_ARGS: ${{ inputs.tu_args }}
+        MUTANTS_ARGS: ${{ inputs.mutants_args }}
+        TIMEOUT_MULTIPLIER: ${{ inputs.timeout_multiplier }}
+        SHARD: ${{ inputs.shard }}
+        SHARDS: ${{ inputs.shards }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
+      run: |
+        mapfile -t tu_args < <(python3 "$SCRIPT" split-args "$TU_ARGS")
+        mapfile -t extra < <(python3 "$SCRIPT" split-args "$MUTANTS_ARGS")
+        set +e
+        cargo mutants --no-shuffle --copy-vcs=true --shard "$SHARD/$SHARDS" --timeout-multiplier "$TIMEOUT_MULTIPLIER" \
+          --output "$RUNNER_TEMP/tu" "${extra[@]}" -- "${tu_args[@]}"
+        code=$?
+        set -e
+        case "$code" in 0|2|3) ;; *) echo "::error::cargo mutants (TU pass) exited with $code"; exit "$code" ;; esac
+
+    - name: TI pass (on the mutants the unit tests missed)
+      id: ti
+      if: inputs.ti_args != ''
+      shell: bash
+      env:
+        TI_ARGS: ${{ inputs.ti_args }}
+        MUTANTS_ARGS: ${{ inputs.mutants_args }}
+        TIMEOUT_MULTIPLIER: ${{ inputs.timeout_multiplier }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
+      run: |
+        survivors=$(python3 "$SCRIPT" rust-ti-config --tu "$RUNNER_TEMP/tu" --out "$RUNNER_TEMP/ti.toml" --base .cargo/mutants.toml)
+        echo "TU survivors to re-test with the integration tests: $survivors"
+        if [ "$survivors" = "0" ]; then
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "run=true" >> "$GITHUB_OUTPUT"
+        mapfile -t ti_args < <(python3 "$SCRIPT" split-args "$TI_ARGS")
+        mapfile -t extra < <(python3 "$SCRIPT" split-args "$MUTANTS_ARGS")
+        set +e
+        cargo mutants --no-shuffle --copy-vcs=true --config "$RUNNER_TEMP/ti.toml" --timeout-multiplier "$TIMEOUT_MULTIPLIER" \
+          --output "$RUNNER_TEMP/ti" "${extra[@]}" -- "${ti_args[@]}"
+        code=$?
+        set -e
+        case "$code" in 0|2|3) ;; *) echo "::error::cargo mutants (TI pass) exited with $code"; exit "$code" ;; esac
+
+    - name: Normalise the shard's results
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
+        TI_RAN: ${{ steps.ti.outputs.run }}
+        RECORDS_PATH: ${{ inputs.records_path }}
+      run: |
+        ti=()
+        if [ "$TI_RAN" = "true" ]; then ti=(--ti "$RUNNER_TEMP/ti"); fi
+        python3 "$SCRIPT" rust-records --tu "$RUNNER_TEMP/tu" "${ti[@]}" --out "$RECORDS_PATH"

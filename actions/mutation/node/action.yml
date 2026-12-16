@@ -1,0 +1,112 @@
+name: "Mutation testing (TypeScript, Stryker)"
+description: >-
+  Weekly mutation run of a TypeScript repository with StrykerJS. Each entry of `suites` is one
+  Stryker run (jest, vitest or a shell command); a mutant killed by any suite is killed. The layer
+  of a kill is the suite's `layer` (`tu` / `ti`), or, for `auto`, decided from the file of the test
+  that killed it (`ti_pattern` matches the integration tests). Writes the normalised records to
+  `records_path`.
+
+inputs:
+  node_version:
+    description: "Node.js version"
+    required: false
+    default: "24"
+  node_auth_token:
+    description: "Token for the GitHub Packages registry (the caller passes secrets.GITHUB_TOKEN)"
+    required: true
+  mutate:
+    description: "JSON array of the files to mutate (Stryker `mutate` globs)"
+    required: false
+    default: '["src/**/*.ts","!src/**/*.d.ts","!src/index.ts"]'
+  suites:
+    description: >-
+      JSON array of Stryker runs: {"name", "testRunner": "jest|vitest|command", "layer": "tu|ti|auto",
+      "config": {...merged into the Stryker config}}
+    required: false
+    default: '[{"name":"jest","testRunner":"jest","layer":"auto"}]'
+  ti_pattern:
+    description: "Regex matching the test files that are integration tests (layer `auto`)"
+    required: false
+    default: "upstream|integration|startup"
+  stryker_version:
+    description: "Version of the @stryker-mutator packages"
+    required: false
+    default: "10.1.1"
+  concurrency:
+    description: "Stryker concurrency (parallel test runner processes)"
+    required: false
+    default: "2"
+  records_path:
+    description: "Where the records are written"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install dependencies (cached)
+      uses: ./cicd-repo/actions/dependencies/node-install
+      with:
+        node_version: ${{ inputs.node_version }}
+        node_auth_token: ${{ inputs.node_auth_token }}
+
+    # --no-save: the repository's package.json and lockfile stay untouched.
+    - name: Install Stryker
+      shell: bash
+      env:
+        NODE_AUTH_TOKEN: ${{ inputs.node_auth_token }}
+        VERSION: ${{ inputs.stryker_version }}
+        SUITES: ${{ inputs.suites }}
+      run: |
+        packages=("@stryker-mutator/core@$VERSION")
+        for runner in $(jq -r '.[].testRunner' <<< "$SUITES" | sort -u); do
+          case "$runner" in
+            jest|vitest) packages+=("@stryker-mutator/$runner-runner@$VERSION") ;;
+            command) ;;
+            *) echo "::error::unknown test runner '$runner' (jest, vitest or command)"; exit 1 ;;
+          esac
+        done
+        npm install --no-save --no-package-lock --ignore-scripts "${packages[@]}"
+
+    - name: Run Stryker
+      shell: bash
+      env:
+        SUITES: ${{ inputs.suites }}
+        MUTATE: ${{ inputs.mutate }}
+        TI_PATTERN: ${{ inputs.ti_pattern }}
+        CONCURRENCY: ${{ inputs.concurrency }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
+        RECORDS_PATH: ${{ inputs.records_path }}
+      run: |
+        out="$RUNNER_TEMP/stryker"
+        mkdir -p "$out"
+        count=$(jq length <<< "$SUITES")
+        parts=()
+        for ((i = 0; i < count; i++)); do
+          suite=$(jq -c ".[$i]" <<< "$SUITES")
+          name=$(jq -r .name <<< "$suite")
+          layer=$(jq -r '.layer // "auto"' <<< "$suite")
+          jq -n --argjson mutate "$MUTATE" --argjson suite "$suite" --arg report "$out/$name.json" \
+            --argjson concurrency "$CONCURRENCY" '{
+              mutate: $mutate,
+              testRunner: $suite.testRunner,
+              coverageAnalysis: (if $suite.testRunner == "command" then "off" else "perTest" end),
+              reporters: ["json", "clear-text", "progress-append-only"],
+              jsonReporter: {fileName: $report},
+              ignoreStatic: ($suite.testRunner != "command"),
+              inPlace: true,
+              # `auto` reads every killing test to tell TU from TI: bailing would report only the first.
+              disableBail: (($suite.layer // "auto") == "auto"),
+              concurrency: $concurrency,
+              timeoutMS: 60000,
+              tempDirName: ".stryker-tmp"
+            } * ($suite.config // {})' > stryker.mutation.conf.json
+          echo "::group::Stryker suite $name"
+          # inPlace: the runner is disposable, and a sandbox copy breaks tools that resolve their
+          # config from the project root (PostCSS plugins of the fronts).
+          npx stryker run stryker.mutation.conf.json
+          echo "::endgroup::"
+          python3 "$SCRIPT" node-records --layer "$layer" --ti-pattern "$TI_PATTERN" --out "$out/$name.records.json" "$out/$name.json"
+          parts+=("$out/$name.records.json")
+        done
+        # One verdict per mutant over every suite: the best one wins.
+        python3 "$SCRIPT" merge --out "$RECORDS_PATH" "${parts[@]}"

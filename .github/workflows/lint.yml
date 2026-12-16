@@ -56,6 +56,9 @@ jobs:
       - name: Test the memory budget of the k6 gates
         run: python3 -m unittest discover -s actions/performance/memory/tests -v
 
+      - name: Test the mutation testing report
+        run: python3 -m unittest discover -s actions/mutation/report/tests -v
+
       - name: Test the release journal
         run: python3 -m unittest discover -s actions/release/release-journal/tests -v
 

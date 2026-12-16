@@ -313,6 +313,28 @@ first runs the lib's `scripts/check-standalone-stylesheet.mjs` in the same image
 attaches `dist/styles.css` to the lib's GitHub release (MAIR-1387: the file artifacts load). Tests: `npm test` in
 `actions/design-match` and an end-to-end run (twice, same result) in the runner image (`design-match` job of `lint.yml`).
 
+## Mutation testing (`mutation_cicd.yml`, `actions/mutation/`)
+
+Weekly (night cron on a different day per repo, so one or two run per night, plus `workflow_dispatch`)
+mutation run of one service or library,
+called by a thin `mutation.yml` in the repo. It gates nothing: `test-audit` reads its result to judge
+whether the TU and TI tests actually catch bugs, not only execute lines.
+
+- **Rust** (`stack: rust`, cargo-mutants): `shards` jobs, `max_parallel` (4) at once so a run does not take
+  the organisation's 20 runners away from the other pipelines. Pass 1 (TU) tests every mutant of the
+  shard with `cargo test rust_tu_args` (default `--lib --bins`); pass 2 (TI) re-tests only the TU
+  survivors with `rust_ti_args` (default `--tests`: `tests/*.rs`, which start Postgres/Redis through
+  testcontainers). A mutant is `killed_tu`, `killed_ti` or `survived`. The TI baseline runs unmutated
+  first, so a broken integration setup fails the job before the hours of the TU pass.
+- **TypeScript** (`stack: node`, StrykerJS, pinned in `actions/mutation/node`): `node_suites` is a list of
+  Stryker runs (jest, vitest or a shell command); the best verdict per mutant wins. With `layer: auto`
+  the kill is TI when only test files matching `node_ti_pattern` killed it.
+- **Output**: artifact `mutation-summary` (90 days): `mutation-summary.json` (schema 1: totals, per file,
+  survivors with `file:line`) and a Markdown copy in the job summary. Score = (killed + timeouts) /
+  (killed + timeouts + survived + no_coverage); unviable mutants are left out. Normalisation and its tests:
+  `actions/mutation/report/` (run by `lint.yml`).
+- Newman collections are not mutated: one mutant would need an image rebuild and a full stack.
+
 ## Node version drift
 
 No shared Node input. `cicd.yml`, the library actions (`actions/*/bffs-lib`, `actions/*/front-lib`, used by `bffs-lib-cicd.yml` / `front-libs-cicd.yml`) and the release actions that run Node (`semantic-tag`, `publish-openapi-*`) pin `24`; `BFFs-cicd.yml` and `frontend-cicd.yml` now default to `24` too. When adding a workflow, prefer `24` unless the stack needs otherwise.
