@@ -86,6 +86,15 @@ class RustTests(unittest.TestCase):
             statuses = sorted(r["status"] for r in m.merge([records]))
         self.assertEqual(statuses, ["killed_tu", "survived"])
 
+    def test_the_baseline_gets_the_features_and_packages_of_the_mutation_passes(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = os.path.join(root, "mutants.toml")
+            with open(base, "w") as handle:
+                handle.write('features = ["it"]\nadditional_cargo_args = ["--locked"]\n')
+            args = m.cargo_args("--file 'src/**' --features=extra -p api --jobs 2", base)
+        self.assertEqual(args, ["--features", "it", "--locked", "--features=extra", "-p", "api"])
+        self.assertEqual(m.cargo_args("--file src/a.rs", "/nonexistent"), [])
+
     def test_a_missing_output_directory_is_empty(self):
         self.assertEqual(m.rust_records("/nonexistent", None), [])
 

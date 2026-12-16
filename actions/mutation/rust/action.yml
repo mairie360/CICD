@@ -47,7 +47,7 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
     - name: Install cargo-mutants
-      uses: taiki-e/install-action@e69b7c43b3048e1a85079189804787fb0c941f13 # cargo-mutants
+      uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-mutants
       with:
         tool: cargo-mutants
 
@@ -65,10 +65,13 @@ runs:
       shell: bash
       env:
         TI_ARGS: ${{ inputs.ti_args }}
+        MUTANTS_ARGS: ${{ inputs.mutants_args }}
         SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
       run: |
+        # Same features and packages as the mutation passes: the baseline must build what they build.
+        mapfile -t cargo_args < <(python3 "$SCRIPT" cargo-args --base .cargo/mutants.toml "$MUTANTS_ARGS")
         mapfile -t ti_args < <(python3 "$SCRIPT" split-args "$TI_ARGS")
-        cargo test "${ti_args[@]}"
+        cargo test "${cargo_args[@]}" "${ti_args[@]}"
 
     # --copy-vcs: some repo tests read the git index (`git ls-files`), which the copied tree needs.
     # cargo-mutants exits 0 (all caught), 2 (missed mutants) or 3 (timeouts) on a usable run; 1 is

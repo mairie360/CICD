@@ -5,6 +5,7 @@ Sub-commands:
 
   rust-records      cargo-mutants output of the TU pass (+ optional TI pass) -> records JSON
   rust-ti-config    cargo-mutants config restricting the TI pass to the TU survivors
+  cargo-args        the `cargo test` options matching the cargo-mutants arguments and config
   split-args        one shell-quoted argument string -> one argument per line, without eval
   node-records      Stryker JSON report(s)                                     -> records JSON
   merge             records JSON files of several suites on the same mutants -> best verdict each
@@ -113,6 +114,36 @@ def rust_ti_config(tu_dir, base=""):
     lines += ["  %s," % json.dumps("^" + regex_escape(name) + "$") for name in names]
     lines.append("]")
     return "\n".join(lines) + "\n", len(names)
+
+
+def cargo_args(mutants_args, base=""):
+    """The `cargo test` options cargo-mutants applies from its arguments and its repository config."""
+    settings = {}
+    if base and os.path.exists(base):
+        with open(base, "rb") as handle:
+            settings = tomllib.load(handle)
+    result = []
+    if settings.get("all_features"):
+        result.append("--all-features")
+    if settings.get("no_default_features"):
+        result.append("--no-default-features")
+    if settings.get("features"):
+        result += ["--features", ",".join(settings["features"])]
+    if settings.get("profile"):
+        result += ["--profile", settings["profile"]]
+    result += settings.get("additional_cargo_args", []) + settings.get("additional_cargo_test_args", [])
+
+    flags = ("--all-features", "--no-default-features")
+    options = ("--features", "-F", "--package", "-p", "--profile")
+    arguments = iter(shlex.split(mutants_args))
+    for argument in arguments:
+        if argument in flags:
+            result.append(argument)
+        elif argument in options:
+            result += [argument, next(arguments, "")]
+        elif argument.startswith(tuple(option + "=" for option in options if option.startswith("--"))):
+            result.append(argument)
+    return result
 
 
 # ------------------------------------------------------------------------------- Stryker
@@ -263,6 +294,10 @@ def main(argv=None):
     cmd = sub.add_parser("split-args")
     cmd.add_argument("line")
 
+    cmd = sub.add_parser("cargo-args")
+    cmd.add_argument("line")
+    cmd.add_argument("--base", default="", help="repository cargo-mutants config")
+
     cmd = sub.add_parser("node-records")
     cmd.add_argument("--layer", choices=("tu", "ti", "auto"), default="auto")
     cmd.add_argument("--ti-pattern", default="")
@@ -293,6 +328,9 @@ def main(argv=None):
         print(count)
     elif args.command == "split-args":
         for argument in shlex.split(args.line):
+            print(argument)
+    elif args.command == "cargo-args":
+        for argument in cargo_args(args.line, args.base):
             print(argument)
     elif args.command == "node-records":
         write(args.out, node_records(args.reports, args.layer, args.ti_pattern))
