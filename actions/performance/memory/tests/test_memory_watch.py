@@ -37,7 +37,9 @@ class Peaks(unittest.TestCase):
         mw.record(s, "api-1", TARGET, 310.26, TARGET)
         mw.record(s, "api-1", TARGET, 200.0, TARGET)
         mw.record(s, "postgres-1", "postgres:18", 90.0, TARGET)
-        self.assertEqual(s["containers"]["api-1"], {"image": TARGET, "peak_mib": 310.3, "target": True})
+        self.assertEqual(
+            s["containers"]["api-1"], {"image": TARGET, "peak_mib": 310.3, "target": True, "measured": True}
+        )
         self.assertNotIn("target", s["containers"]["postgres-1"])
 
     def test_mair_1340_the_docker_hub_prefix_does_not_hide_the_target(self):
@@ -52,6 +54,80 @@ class Peaks(unittest.TestCase):
         # The next module's stack: same name, new container.
         self.assertEqual(mw.to_cap({"a2": ("api-1", TARGET)}, {"a1"}, TARGET), ["a2"])
         self.assertEqual(mw.to_cap(running, set(), ""), [])
+
+
+def write_cgroup(root, directory, current, inactive_file=None):
+    path = os.path.join(root, directory)
+    os.makedirs(path)
+    with open(os.path.join(path, "memory.current"), "w", encoding="utf-8") as handle:
+        handle.write(f"{current}\n")
+    if inactive_file is not None:
+        with open(os.path.join(path, "memory.stat"), "w", encoding="utf-8") as handle:
+            handle.write(f"anon 1\nfile 2\ninactive_file {inactive_file}\nactive_file 3\n")
+
+
+class Cgroups(unittest.TestCase):
+    def test_the_memory_is_read_from_the_cgroup_without_the_inactive_page_cache(self):
+        root = tempfile.mkdtemp()
+        write_cgroup(root, "system.slice/docker-a1.scope", 100 * mw.MIB, 20 * mw.MIB)
+        self.assertEqual(mw.cgroup_usage_mib("a1", root), 80)
+
+    def test_the_cgroupfs_layout_and_a_missing_memory_stat_are_read_too(self):
+        root = tempfile.mkdtemp()
+        write_cgroup(root, "docker/b2", 50 * mw.MIB)
+        self.assertEqual(mw.cgroup_usage_mib("b2", root), 50)
+
+    def test_a_container_without_a_readable_cgroup_reads_none(self):
+        self.assertIsNone(mw.cgroup_usage_mib("gone", tempfile.mkdtemp()))
+
+
+class Poll(unittest.TestCase):
+    """The auth-api container of a module whose k6 run lasts a second was missed by a sampler
+    that called `docker stats` (one to two seconds a call) every two seconds."""
+
+    def setUp(self):
+        self.calls = []
+        self.real = mw.docker_run
+        self.addCleanup(setattr, mw, "docker_run", self.real)
+
+    def fake(self, ps, stats=""):
+        def run(*args):
+            self.calls.append(args)
+            if args[0] == "ps":
+                return 0, ps
+            if args[0] == "stats":
+                return 0, stats
+            return 0, ""
+        mw.docker_run = run
+
+    def test_one_poll_measures_a_container_from_its_cgroup_without_docker_stats(self):
+        root = tempfile.mkdtemp()
+        write_cgroup(root, "system.slice/docker-a1.scope", 30 * mw.MIB, 2 * mw.MIB)
+        self.fake(f"a1\tapi-1\t{TARGET}\n")
+        st, capped = state(), {}
+        mw.poll(st, capped, "384m", TARGET, root)
+        self.assertEqual(st["containers"]["api-1"]["peak_mib"], 28)
+        self.assertEqual(mw.verdict(st, 384), [])
+        self.assertIn("a1", capped)
+        self.assertNotIn("stats", [call[0] for call in self.calls])
+
+    def test_docker_stats_reads_the_containers_without_a_cgroup_only(self):
+        root = tempfile.mkdtemp()
+        write_cgroup(root, "system.slice/docker-a1.scope", 30 * mw.MIB)
+        self.fake(f"a1\tapi-1\t{TARGET}\np1\tpostgres-1\tpostgres:18\n", "postgres-1\t90MiB / 7GiB\n")
+        st = state()
+        mw.poll(st, {}, "384m", TARGET, root)
+        self.assertEqual(st["containers"]["postgres-1"]["peak_mib"], 90)
+        stats = [call for call in self.calls if call[0] == "stats"]
+        self.assertEqual(len(stats), 1)
+        self.assertEqual(stats[0][-1], "postgres-1")
+
+    def test_a_target_seen_but_never_measured_fails_as_such(self):
+        self.fake(f"a1\tapi-1\t{TARGET}\n")
+        st = state()
+        mw.poll(st, {}, "384m", TARGET, tempfile.mkdtemp())
+        self.assertEqual(mw.verdict(st, 384), ["api-1 was seen but its memory could never be read"])
+        self.assertIn("not measured", mw.summary(st, 384))
 
 
 class Verdict(unittest.TestCase):
