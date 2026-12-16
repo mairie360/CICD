@@ -82,9 +82,11 @@ repository must be allowed to read the front's private packages (package setting
   `loaded`, `blur`), `content` (region of a content-only frame, default the screen's `content`), `hold`
   (loading state: do not wait for the busy regions), or `skip` with the reason the front cannot show it.
   A frame of the artifact absent from the plan is listed as « absente du plan ».
-- `cookies` (`[{ "name", "value", "path"? }]`) are set before each frame; `cookiesUrl` adds the cookies the
+- `cookies` (`[{ "name", "value", "path"?, "secure"? }]`) are set before each frame; `cookiesUrl` adds the cookies the
   simulated server answers at that URL (same shape), read once before the first frame: a session token the
   front's guard reads (a JWT with its expiry) is minted at run time, never written in the repository.
+  `secure` is kept, and always set for a `__Host-` / `__Secure-` name (a production front's
+  `__Host-accessToken`): Chromium refuses such a cookie without it, and still sends it to `http://127.0.0.1`.
 - `${NAME}` in a cookie value, `scenarioUrl` or `cookiesUrl` is read from the environment of the engine.
 - `inject: true`: for an artifact whose pages do not load the frame mode yet (« Login Mairie360 »), the engine
   serves each page of the copy with `maquette/frames.js` and `maquette/driver.js` right after `<body>`. The copied pages stay the artifact's files; the front's
