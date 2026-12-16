@@ -92,12 +92,15 @@ runs:
               coverageAnalysis: (if $suite.testRunner == "command" then "off" else "perTest" end),
               reporters: ["json", "clear-text", "progress-append-only"],
               jsonReporter: {fileName: $report},
-              ignoreStatic: true,
+              ignoreStatic: ($suite.testRunner != "command"),
+              inPlace: true,
               concurrency: $concurrency,
               timeoutMS: 60000,
               tempDirName: ".stryker-tmp"
             } * ($suite.config // {})' > stryker.mutation.conf.json
           echo "::group::Stryker suite $name"
+          # inPlace: the runner is disposable, and a sandbox copy breaks tools that resolve their
+          # config from the project root (PostCSS plugins of the fronts).
           npx stryker run stryker.mutation.conf.json
           echo "::endgroup::"
           python3 "$SCRIPT" node-records --layer "$layer" --ti-pattern "$TI_PATTERN" --out "$out/$name.records.json" "$out/$name.json"
