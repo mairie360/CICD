@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Memory of the containers of a k6 run.
 
-`sample` runs in the background while the consumer's `performance_test.sh` runs: every few
-seconds it reads `docker ps` and `docker stats`, caps the container of the image under test at
+`sample` runs in the background while the consumer's `performance_test.sh` runs: twice a
+second it lists the containers (`docker ps`) and reads the memory of each from its cgroup (the
+figure `docker stats` shows, `docker stats` itself only when the cgroup cannot be read, since one
+call takes a second or two and a short-lived container slipped between two of them), caps the
+container of the image under test at
 its budget the first time it sees it (`docker update --memory`, the limit the chart gives the
 pod) and keeps the peak of every container, and whether the one under test was OOM-killed, in a
 JSON state file. `report` reads that file, writes the peaks to the job summary and exits 1 when
-the service under test went over its budget, was OOM-killed or was never seen.
+the service under test went over its budget, was OOM-killed, was never seen or never measured.
 
 Standard library only: it runs on the bare GitHub runner.
 """
@@ -29,6 +32,8 @@ UNITS = {
     "gb": 1000 ** 3 / (1024 * 1024),
     "gib": 1024,
 }
+CGROUP_ROOT = "/sys/fs/cgroup"
+MIB = 1024 * 1024
 SIZE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)\s*$")
 
 
@@ -46,6 +51,31 @@ def used_mib(mem_usage):
     return to_mib((mem_usage or "").split("/")[0])
 
 
+def cgroup_usage_mib(cid, root=CGROUP_ROOT):
+    """Memory used by a running container, read from its cgroup v2: `memory.current` minus the
+    `inactive_file` of `memory.stat`, the figure `docker stats` shows. Both layouts of dockerd are
+    tried (systemd driver, the GitHub runners', then cgroupfs). None when unreadable (cgroup v1,
+    container already gone)."""
+    for directory in (f"{root}/system.slice/docker-{cid}.scope", f"{root}/docker/{cid}"):
+        try:
+            with open(f"{directory}/memory.current", encoding="utf-8") as handle:
+                current = int(handle.read().strip())
+        except (OSError, ValueError):
+            continue
+        inactive = 0
+        try:
+            with open(f"{directory}/memory.stat", encoding="utf-8") as handle:
+                for line in handle:
+                    key, _, value = line.partition(" ")
+                    if key == "inactive_file":
+                        inactive = int(value.strip())
+                        break
+        except (OSError, ValueError):
+            pass
+        return max(current - inactive, 0) / MIB
+    return None
+
+
 def is_target(image, target):
     """Whether a container runs the image under test (`docker ps` may drop `docker.io/`)."""
     if not target:
@@ -60,8 +90,10 @@ def record(state, name, image, mib, target):
     entry = state["containers"].setdefault(name, {"image": image, "peak_mib": 0.0})
     if is_target(image, target):
         entry["target"] = True
-    if mib is not None and mib > entry["peak_mib"]:
-        entry["peak_mib"] = round(mib, 1)
+    entry["measured"] = entry.get("measured", False) or mib is not None
+    if mib is not None:
+        if mib > entry["peak_mib"]:
+            entry["peak_mib"] = round(mib, 1)
 
 
 def to_cap(containers, capped, target):
@@ -71,7 +103,7 @@ def to_cap(containers, capped, target):
 
 
 def verdict(state, budget_mib):
-    """The failures of a run: target over budget, OOM-killed, or never seen."""
+    """The failures of a run: target over budget, OOM-killed, never seen or never measured."""
     targets = {name: c for name, c in state["containers"].items() if c.get("target")}
     if not state.get("target"):
         return []
@@ -84,6 +116,8 @@ def verdict(state, budget_mib):
     for name, entry in sorted(targets.items()):
         if entry.get("oom_killed"):
             failures.append(f"{name} was OOM-killed under its {budget_mib} MiB limit")
+        elif not entry.get("measured", True):
+            failures.append(f"{name} was seen but its memory could never be read")
         elif entry["peak_mib"] > budget_mib:
             failures.append(
                 f"{name} peaked at {entry['peak_mib']} MiB, over its {budget_mib} MiB budget"
@@ -101,7 +135,8 @@ def summary(state, budget_mib):
         "### Memory of the k6 run",
         "",
         f"Service under test: `{state.get('target') or 'not given'}`, budget {budget_mib} MiB "
-        f"(cap and threshold). Sampled every {state.get('interval', '?')} s with `docker stats`.",
+        f"(cap and threshold). Sampled every {state.get('interval', '?')} s from the containers' "
+        "cgroups (`docker stats` where a cgroup cannot be read).",
         "",
         "| Container | Image | Peak (MiB) | Verdict |",
         "| --- | --- | ---: | --- |",
@@ -110,6 +145,8 @@ def summary(state, budget_mib):
         if entry.get("target"):
             if entry.get("oom_killed"):
                 mark = "OOM-killed"
+            elif not entry.get("measured", True):
+                mark = "not measured"
             elif entry["peak_mib"] > budget_mib:
                 mark = "over budget"
             else:
@@ -173,6 +210,34 @@ def save(path, state):
     os.replace(tmp, path)
 
 
+def poll(state, capped, limit, target, cgroup_root=CGROUP_ROOT):
+    """One look at the running containers: caps the new ones of the image under test, then
+    records the memory of each. Every container listed by `docker ps` gets its row at once, so a
+    container gone before any measurement reads "not measured" rather than "never seen"."""
+    containers = {}
+    for line in docker("ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}").splitlines():
+        cid, name, image = (line.split("\t") + ["", ""])[:3]
+        if cid:
+            containers[cid] = (name, image)
+    for cid in to_cap(containers, capped, target):
+        cap(capped, cid, *containers[cid], limit, state)
+    unread = {}
+    for cid, (name, image) in containers.items():
+        mib = cgroup_usage_mib(cid, cgroup_root)
+        record(state, name, image, mib, target)
+        if mib is None:
+            unread[name] = image
+    if unread:
+        # No readable cgroup (cgroup v1, another layout): `docker stats` of those containers only.
+        for line in docker("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}", *sorted(unread)).splitlines():
+            name, _, usage = line.partition("\t")
+            if name in unread:
+                record(state, name, unread[name], used_mib(usage), target)
+    # A container stopped by the kernel stays listed by `docker ps -a` until the stack is
+    # dropped: read the flag of every container of the image under test seen so far.
+    mark_oom_killed(state, capped, target)
+
+
 def sample(args):
     state = {"target": args.target, "interval": args.interval, "containers": {}}
     running = True
@@ -187,20 +252,7 @@ def sample(args):
     limit = f"{args.budget_mib}m"
     save(args.state, state)
     while running:
-        containers = {}
-        for line in docker("ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}").splitlines():
-            cid, name, image = (line.split("\t") + ["", ""])[:3]
-            containers[cid] = (name, image)
-        for cid in to_cap(containers, capped, args.target):
-            cap(capped, cid, *containers[cid], limit, state)
-        images = dict(containers.values())
-        for line in docker("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}").splitlines():
-            name, _, usage = line.partition("\t")
-            if name in images:
-                record(state, name, images[name], used_mib(usage), args.target)
-        # A container stopped by the kernel stays listed by `docker ps -a` until the stack is
-        # dropped: read the flag of every container of the image under test seen so far.
-        mark_oom_killed(state, capped, args.target)
+        poll(state, capped, limit, args.target)
         save(args.state, state)
         for _ in range(int(args.interval * 10)):
             if not running:
@@ -238,7 +290,7 @@ def main(argv=None):
         p.add_argument("--target", default="")
         p.add_argument("--budget-mib", type=int, required=True)
         if command == "sample":
-            p.add_argument("--interval", type=float, default=2.0)
+            p.add_argument("--interval", type=float, default=0.5)
         else:
             p.add_argument("--summary", default="")
     args = parser.parse_args(argv)
