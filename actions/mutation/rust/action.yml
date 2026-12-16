@@ -47,7 +47,7 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
     - name: Install cargo-mutants
-      uses: taiki-e/install-action@e69b7c43b3048e1a85079189804787fb0c941f13 # v2 (tool: cargo-mutants)
+      uses: taiki-e/install-action@e69b7c43b3048e1a85079189804787fb0c941f13 # cargo-mutants
       with:
         tool: cargo-mutants
 
@@ -75,6 +75,9 @@ runs:
     - name: TU pass
       shell: bash
       env:
+        # No debuginfo: it is the bulk of the link time paid again for every mutant.
+        CARGO_PROFILE_DEV_DEBUG: 0
+        CARGO_PROFILE_TEST_DEBUG: 0
         TU_ARGS: ${{ inputs.tu_args }}
         MUTANTS_ARGS: ${{ inputs.mutants_args }}
         TIMEOUT_MULTIPLIER: ${{ inputs.timeout_multiplier }}
