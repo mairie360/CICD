@@ -1,7 +1,7 @@
 name: Mutation testing CICD
 
 # Weekly mutation testing of a service or a library (`mutation.yml` of each repo calls this on a
-# Thursday cron and on workflow_dispatch). Not part of any release gate: it measures how well the
+# weekly night cron and on workflow_dispatch). Not part of any release gate: it measures how well the
 # unit (TU) and integration (TI) tests catch bugs, and `test-audit` reads the result.
 #
 # Result: the artifact `mutation-summary` (mutation-summary.json + mutation-summary.md) of the

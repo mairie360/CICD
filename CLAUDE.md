@@ -315,7 +315,8 @@ attaches `dist/styles.css` to the lib's GitHub release (MAIR-1387: the file arti
 
 ## Mutation testing (`mutation_cicd.yml`, `actions/mutation/`)
 
-Weekly (Thursday 03:00 UTC cron, plus `workflow_dispatch`) mutation run of one service or library,
+Weekly (night cron on a different day per repo, so one or two run per night, plus `workflow_dispatch`)
+mutation run of one service or library,
 called by a thin `mutation.yml` in the repo. It gates nothing: `test-audit` reads its result to judge
 whether the TU and TI tests actually catch bugs, not only execute lines.
 
