@@ -212,9 +212,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p out
+          # One artifact lands straight in records/, several in one directory each.
+          mapfile -t records < <(find records -name records.json | sort)
           python3 cicd-repo/actions/mutation/report/mutation_report.py summary \
             --repo "$REPO" --sha "$SHA" --stack "$STACK" --date "$(date -u +%F)" --run-url "$RUN_URL" \
-            --out out/mutation-summary.json --markdown out/mutation-summary.md records/*/records.json
+            --out out/mutation-summary.json --markdown out/mutation-summary.md "${records[@]}"
           cat out/mutation-summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the summary
