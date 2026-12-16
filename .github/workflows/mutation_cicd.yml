@@ -17,6 +17,10 @@ on:
         required: true
         type: string
         description: "rust (cargo-mutants) or node (StrykerJS)"
+      max_parallel:
+        description: "Rust shards running at once (the organisation shares 20 concurrent jobs)"
+        type: number
+        default: 4
       shards:
         required: false
         type: number
@@ -93,6 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     strategy:
+      max-parallel: ${{ inputs.max_parallel }}
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.prepare.outputs.shards) }}

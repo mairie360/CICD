@@ -319,7 +319,8 @@ Weekly (Thursday 03:00 UTC cron, plus `workflow_dispatch`) mutation run of one s
 called by a thin `mutation.yml` in the repo. It gates nothing: `test-audit` reads its result to judge
 whether the TU and TI tests actually catch bugs, not only execute lines.
 
-- **Rust** (`stack: rust`, cargo-mutants): `shards` parallel jobs. Pass 1 (TU) tests every mutant of the
+- **Rust** (`stack: rust`, cargo-mutants): `shards` jobs, `max_parallel` (4) at once so a run does not take
+  the organisation's 20 runners away from the other pipelines. Pass 1 (TU) tests every mutant of the
   shard with `cargo test rust_tu_args` (default `--lib --bins`); pass 2 (TI) re-tests only the TU
   survivors with `rust_ti_args` (default `--tests`: `tests/*.rs`, which start Postgres/Redis through
   testcontainers). A mutant is `killed_tu`, `killed_ti` or `survived`. The TI baseline runs unmutated
