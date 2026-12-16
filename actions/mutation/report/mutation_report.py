@@ -5,6 +5,7 @@ Sub-commands:
 
   rust-records      cargo-mutants output of the TU pass (+ optional TI pass) -> records JSON
   rust-ti-config    cargo-mutants config restricting the TI pass to the TU survivors
+  split-args        one shell-quoted argument string -> one argument per line, without eval
   node-records      Stryker JSON report(s)                                     -> records JSON
   merge             records JSON files of several suites on the same mutants -> best verdict each
   summary           records JSON files (shards, suites)                        -> summary JSON + markdown
@@ -20,7 +21,9 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
+import tomllib
 from collections import defaultdict
 
 STATUSES = ("killed_tu", "killed_ti", "survived", "no_coverage", "timeout", "unviable")
@@ -90,10 +93,23 @@ def regex_escape(text):
     return re.sub(r"([\\.+*?()|\[\]{}^$])", r"\\\1", text)
 
 
-def rust_ti_config(tu_dir):
-    """A cargo-mutants config whose `examine_re` names exactly the TU survivors."""
+def rust_ti_config(tu_dir, base=""):
+    """A cargo-mutants config whose `examine_re` names exactly the TU survivors.
+
+    `--config` replaces the repository's `.cargo/mutants.toml`, so the settings of `base` are carried over.
+    """
     names = [name for name, _, _, summary in rust_outcomes(tu_dir) if summary == "MissedMutant"]
-    lines = ["examine_re = ["]
+    lines = []
+    if base and os.path.exists(base):
+        with open(base, "rb") as handle:
+            settings = tomllib.load(handle)
+        for key, value in settings.items():
+            if key == "examine_re":
+                continue
+            if isinstance(value, dict):
+                raise ValueError("%s: table `%s` cannot be carried over to the TI pass" % (base, key))
+            lines.append("%s = %s" % (key, json.dumps(value, ensure_ascii=False)))
+    lines.append("examine_re = [")
     lines += ["  %s," % json.dumps("^" + regex_escape(name) + "$") for name in names]
     lines.append("]")
     return "\n".join(lines) + "\n", len(names)
@@ -135,7 +151,11 @@ def node_records(reports, layer, ti_pattern):
                 if mutant.get("replacement"):
                     name += " -> " + str(mutant["replacement"])[:80]
                 key = (file, start.get("line", 0), start.get("column", 0), mutant.get("mutatorName"), mutant.get("replacement"))
+                # The display name drops the columns and cuts long replacements: it does not identify a mutant.
+                identity = json.dumps([mutant.get("location"), mutant.get("mutatorName"), mutant.get("replacement")],
+                                      sort_keys=True)
                 record = {
+                    "id": identity,
                     "file": file,
                     "line": start.get("line", 0),
                     "name": name,
@@ -158,7 +178,7 @@ def merge(paths):
     best = {}
     for path in paths:
         for record in load(path):
-            key = (record["file"], record["line"], record["name"])
+            key = (record["file"], record["line"], record.get("id") or record["name"])
             if key not in best or rank(record["status"]) < rank(best[key]["status"]):
                 best[key] = record
     return list(best.values())
@@ -238,6 +258,10 @@ def main(argv=None):
     cmd = sub.add_parser("rust-ti-config")
     cmd.add_argument("--tu", required=True)
     cmd.add_argument("--out", required=True)
+    cmd.add_argument("--base", default="", help="repository cargo-mutants config to keep")
+
+    cmd = sub.add_parser("split-args")
+    cmd.add_argument("line")
 
     cmd = sub.add_parser("node-records")
     cmd.add_argument("--layer", choices=("tu", "ti", "auto"), default="auto")
@@ -263,10 +287,13 @@ def main(argv=None):
     if args.command == "rust-records":
         write(args.out, rust_records(args.tu, args.ti or None))
     elif args.command == "rust-ti-config":
-        text, count = rust_ti_config(args.tu)
+        text, count = rust_ti_config(args.tu, args.base)
         with open(args.out, "w", encoding="utf-8") as handle:
             handle.write(text)
         print(count)
+    elif args.command == "split-args":
+        for argument in shlex.split(args.line):
+            print(argument)
     elif args.command == "node-records":
         write(args.out, node_records(args.reports, args.layer, args.ti_pattern))
     elif args.command == "merge":

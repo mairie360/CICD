@@ -94,6 +94,8 @@ runs:
               jsonReporter: {fileName: $report},
               ignoreStatic: ($suite.testRunner != "command"),
               inPlace: true,
+              # `auto` reads every killing test to tell TU from TI: bailing would report only the first.
+              disableBail: (($suite.layer // "auto") == "auto"),
               concurrency: $concurrency,
               timeoutMS: 60000,
               tempDirName: ".stryker-tmp"

@@ -329,7 +329,7 @@ whether the TU and TI tests actually catch bugs, not only execute lines.
   the kill is TI when only test files matching `node_ti_pattern` killed it.
 - **Output**: artifact `mutation-summary` (90 days): `mutation-summary.json` (schema 1: totals, per file,
   survivors with `file:line`) and a Markdown copy in the job summary. Score = (killed + timeouts) /
-  (killed + timeouts + survivors); unviable mutants are left out. Normalisation and its tests:
+  (killed + timeouts + survived + no_coverage); unviable mutants are left out. Normalisation and its tests:
   `actions/mutation/report/` (run by `lint.yml`).
 - Newman collections are not mutated: one mutant would need an image rebuild and a full stack.
 

@@ -65,8 +65,9 @@ runs:
       shell: bash
       env:
         TI_ARGS: ${{ inputs.ti_args }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
       run: |
-        read -r -a ti_args <<< "$TI_ARGS"
+        mapfile -t ti_args < <(python3 "$SCRIPT" split-args "$TI_ARGS")
         cargo test "${ti_args[@]}"
 
     # --copy-vcs: some repo tests read the git index (`git ls-files`), which the copied tree needs.
@@ -83,9 +84,10 @@ runs:
         TIMEOUT_MULTIPLIER: ${{ inputs.timeout_multiplier }}
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
+        SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
       run: |
-        read -r -a tu_args <<< "$TU_ARGS"
-        read -r -a extra <<< "$MUTANTS_ARGS"
+        mapfile -t tu_args < <(python3 "$SCRIPT" split-args "$TU_ARGS")
+        mapfile -t extra < <(python3 "$SCRIPT" split-args "$MUTANTS_ARGS")
         set +e
         cargo mutants --no-shuffle --copy-vcs=true --shard "$SHARD/$SHARDS" --timeout-multiplier "$TIMEOUT_MULTIPLIER" \
           --output "$RUNNER_TEMP/tu" "${extra[@]}" -- "${tu_args[@]}"
@@ -103,15 +105,15 @@ runs:
         TIMEOUT_MULTIPLIER: ${{ inputs.timeout_multiplier }}
         SCRIPT: ${{ github.action_path }}/../report/mutation_report.py
       run: |
-        survivors=$(python3 "$SCRIPT" rust-ti-config --tu "$RUNNER_TEMP/tu" --out "$RUNNER_TEMP/ti.toml")
+        survivors=$(python3 "$SCRIPT" rust-ti-config --tu "$RUNNER_TEMP/tu" --out "$RUNNER_TEMP/ti.toml" --base .cargo/mutants.toml)
         echo "TU survivors to re-test with the integration tests: $survivors"
         if [ "$survivors" = "0" ]; then
           echo "run=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         echo "run=true" >> "$GITHUB_OUTPUT"
-        read -r -a ti_args <<< "$TI_ARGS"
-        read -r -a extra <<< "$MUTANTS_ARGS"
+        mapfile -t ti_args < <(python3 "$SCRIPT" split-args "$TI_ARGS")
+        mapfile -t extra < <(python3 "$SCRIPT" split-args "$MUTANTS_ARGS")
         set +e
         cargo mutants --no-shuffle --copy-vcs=true --config "$RUNNER_TEMP/ti.toml" --timeout-multiplier "$TIMEOUT_MULTIPLIER" \
           --output "$RUNNER_TEMP/ti" "${extra[@]}" -- "${ti_args[@]}"

@@ -1,7 +1,10 @@
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
+import tomllib
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -52,6 +55,36 @@ class RustTests(unittest.TestCase):
         self.assertNotIn("replace f", text)
         pattern = json.loads(text.split("[", 1)[1].rsplit("]", 1)[0].strip().rstrip(","))
         self.assertEqual(pattern, "^src/a\\.rs:2: replace <impl A>::g -> Vec<\\(u8, u8\\)> with vec!\\[\\]$")
+
+    def test_the_ti_config_keeps_the_settings_of_the_repository_config(self):
+        with tempfile.TemporaryDirectory() as tu:
+            cargo_out(tu, [("src/a.rs:2: replace g with 2", "src/a.rs", 2, "MissedMutant")])
+            base = os.path.join(tu, "mutants.toml")
+            with open(base, "w") as handle:
+                handle.write('features = ["it"]\nexamine_re = ["old"]\nexclude_globs = ["src/gen/**"]\n')
+            text, _ = m.rust_ti_config(tu, base)
+        config = tomllib.loads(text)
+        self.assertEqual(config["features"], ["it"])
+        self.assertEqual(config["exclude_globs"], ["src/gen/**"])
+        self.assertEqual(config["examine_re"], ["^src/a\\.rs:2: replace g with 2$"])
+
+    def test_quoted_arguments_lose_their_quotes(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            m.main(["split-args", "--file 'src/jwt_manager/**'"])
+        self.assertEqual(out.getvalue().splitlines(), ["--file", "src/jwt_manager/**"])
+
+    def test_two_mutants_of_one_line_stay_distinct_through_merge(self):
+        mutants = [{"mutatorName": "ConditionalExpression", "replacement": "true", "status": status,
+                    "location": {"start": {"line": 3, "column": column}, "end": {"line": 3, "column": column + 1}}}
+                   for column, status in ((4, "Killed"), (20, "Survived"))]
+        with tempfile.TemporaryDirectory() as root:
+            report, records = os.path.join(root, "report.json"), os.path.join(root, "records.json")
+            with open(report, "w") as handle:
+                json.dump({"files": {"src/a.ts": {"mutants": mutants}}}, handle)
+            m.write(records, m.node_records([report], "tu", ""))
+            statuses = sorted(r["status"] for r in m.merge([records]))
+        self.assertEqual(statuses, ["killed_tu", "survived"])
 
     def test_a_missing_output_directory_is_empty(self):
         self.assertEqual(m.rust_records("/nonexistent", None), [])
