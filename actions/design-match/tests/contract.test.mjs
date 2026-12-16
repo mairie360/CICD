@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { ContractError, expandEnv, readMaquette, readPlan } from '../contract.mjs';
+import { ContractError, contextCookie, expandEnv, readMaquette, readPlan } from '../contract.mjs';
 
 const fixture = readFileSync(new URL('./fixtures/artifact/maquette/frames.js', import.meta.url), 'utf8');
 const minimal = extra => `window.M360_MAQUETTE = Object.assign({ width: 1440, height: 900, clock: '2026-12-07T10:00:00',
@@ -55,6 +55,7 @@ test('refuses an invalid plan', () => {
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', frames: { nope: {} } }), /not a frame id/);
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', frames: { 'a/b/c/d': { skip: '' } } }), /say why/);
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', cookiesUrl: 3, frames: {} }), /cookiesUrl/);
+  assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', cookies: [{ name: 'a', value: 'b', secure: 'yes' }], frames: {} }), /secure/);
   assert.throws(() => expandEnv('${MISSING_VAR_X}', {}), /MISSING_VAR_X/);
 });
 
@@ -86,4 +87,20 @@ test('serves the artifact copy with the reference driver, and injects the frame 
   }
   assert.equal(readPlan({ artifact: 'a', baseUrl: 'x', inject: true, frames: {} }).inject, true);
   assert.throws(() => readPlan({ artifact: 'a', baseUrl: 'x', inject: 'yes', frames: {} }), /inject/);
+});
+
+test('hands the browser the cookie with its Secure flag, forced for a __Host- or __Secure- name', () => {
+  assert.deepEqual(contextCookie({ name: 'accessToken', value: 'jwt' }, '127.0.0.1'),
+    { name: 'accessToken', value: 'jwt', domain: '127.0.0.1', path: '/', secure: false });
+  assert.deepEqual(contextCookie({ name: 'session', value: 'v', path: '/api', secure: true }, 'localhost'),
+    { name: 'session', value: 'v', domain: 'localhost', path: '/api', secure: true });
+  // Chromium refuses a prefixed cookie without Secure, even on http://127.0.0.1 (the front's production name).
+  assert.equal(contextCookie({ name: '__Host-accessToken', value: 'jwt' }, '127.0.0.1').secure, true);
+  assert.equal(contextCookie({ name: '__Secure-refreshToken', value: 'r', secure: false }, '127.0.0.1').secure, true);
+  assert.equal(contextCookie({ name: '__host-accessToken', value: 'jwt' }, '127.0.0.1').secure, false);
+});
+
+test('keeps the Secure flag of the plan cookies', () => {
+  const plan = readPlan({ artifact: 'a', baseUrl: 'http://127.0.0.1:5000', cookies: [{ name: 'a', value: 'b', secure: true }], frames: {} });
+  assert.deepEqual(plan.cookies, [{ name: 'a', value: 'b', secure: true }]);
 });

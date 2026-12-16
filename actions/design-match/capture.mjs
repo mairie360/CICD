@@ -11,6 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { contextCookie } from './contract.mjs';
+
 const RUNTIME = readFileSync(fileURLToPath(new URL('./page-runtime.js', import.meta.url)), 'utf8');
 const FRAME_TIMEOUT = 60_000;
 
@@ -91,7 +93,7 @@ export async function captureFrontFrame(browser, { plan, contract, frame, entry 
   const context = await newContext(browser, maquette, plan);
   if (plan.cookies.length) {
     const url = new URL(plan.baseUrl);
-    await context.addCookies(plan.cookies.map(cookie => ({ name: cookie.name, value: cookie.value, domain: url.hostname, path: cookie.path ?? '/' })));
+    await context.addCookies(plan.cookies.map(cookie => contextCookie(cookie, url.hostname)));
   }
   const page = await context.newPage();
   try {

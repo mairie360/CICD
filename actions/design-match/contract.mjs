@@ -67,6 +67,22 @@ export const expandEnv = (value, env = process.env) => (typeof value === 'string
   ? value.replace(/\$\{([A-Z0-9_]+)\}/g, (_, name) => { if (env[name] === undefined) fail(`plan: environment variable ${name} is not set`); return env[name]; })
   : value);
 
+/** A cookie name the browser only keeps with the `Secure` attribute (RFC 6265bis cookie prefixes). */
+const SECURE_PREFIX = /^__(Host|Secure)-/;
+
+/**
+ * The cookie handed to the browser context for the front at `hostname`. `secure` is kept, and forced for a
+ * `__Host-` / `__Secure-` name: Chromium refuses those without it, even on `http://127.0.0.1`, where it still
+ * sends a Secure cookie (a production front names its session cookie `__Host-accessToken`).
+ */
+export const contextCookie = (cookie, hostname) => ({
+  name: cookie.name,
+  value: cookie.value,
+  domain: hostname,
+  path: cookie.path ?? '/',
+  secure: cookie.secure === true || SECURE_PREFIX.test(cookie.name),
+});
+
 /**
  * Reads the plan: { schema, artifact, baseUrl, scenarioUrl?, cookies?, cookiesUrl?, timezone?, busy?, frames: {
  * "<id>": { route?, scenario?, steps?, content?, skip? } } }. A frame of the artifact absent from the plan is
@@ -82,6 +98,7 @@ export function readPlan(json, env = process.env) {
   if (!plan.frames || typeof plan.frames !== 'object') fail('plan.frames must map frame ids to states');
   if (plan.cookiesUrl !== undefined && !isText(plan.cookiesUrl)) fail('plan.cookiesUrl must be the URL of the session cookies');
   if (plan.inject !== undefined && typeof plan.inject !== 'boolean') fail('plan.inject must be true or false');
+  if ((plan.cookies ?? []).some(cookie => cookie?.secure !== undefined && typeof cookie.secure !== 'boolean')) fail('plan.cookies[].secure must be true or false');
   for (const [id, entry] of Object.entries(plan.frames)) {
     if (!FRAME_ID.test(id)) fail(`plan: ${id} is not a frame id`);
     if (entry.skip !== undefined && !isText(entry.skip)) fail(`plan: ${id}.skip must say why`);

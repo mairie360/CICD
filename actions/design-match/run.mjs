@@ -78,10 +78,11 @@ async function fetchCookies(url) {
   try { response = await fetch(url); } catch (error) { throw new Error(`cookiesUrl ${url} does not answer (${error.message})`); }
   if (!response.ok) throw new Error(`cookiesUrl ${url} answered ${response.status}`);
   const cookies = await response.json().catch(() => null);
-  if (!Array.isArray(cookies) || cookies.some(cookie => typeof cookie?.name !== 'string' || typeof cookie?.value !== 'string')) {
-    throw new Error(`cookiesUrl ${url} must answer a list of { name, value }`);
+  if (!Array.isArray(cookies) || cookies.some(cookie => typeof cookie?.name !== 'string' || typeof cookie?.value !== 'string'
+    || (cookie.secure !== undefined && typeof cookie.secure !== 'boolean'))) {
+    throw new Error(`cookiesUrl ${url} must answer a list of { name, value, path?, secure? }`);
   }
-  return cookies.map(({ name, value, path }) => ({ name, value, path }));
+  return cookies.map(({ name, value, path, secure }) => ({ name, value, path, secure }));
 }
 
 export async function main(argv = process.argv.slice(2)) {
