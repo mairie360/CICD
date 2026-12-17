@@ -103,7 +103,7 @@ The steps of every job live in composite actions sorted by check type, then by s
 | `actions/security/semgrep-pypi`, `actions/security/gitleaks-binary` | the same scans from the hash-checked Semgrep wheel and Gitleaks release binary (no Docker Hub pull); `frontend-cicd.yml`, `frontend-dev-exception.yml` and this repo's `lint.yml` | `fronts` |
 | `actions/performance/<stack>` | k6 load test (`apis`, `bffs`, `fronts`), schema bench (`db`) | `apis`, `bffs`, `fronts`, `db` |
 | `actions/performance/memory` | memory of the k6 runs: `run.sh` runs `performance_test.sh` with `memory_watch.py` beside it, caps the container of the image under test at its budget (`memory_budget_mib`, `perf_memory_budget_mib` of `promote-staging.yml`; APIs 384, BFFs 512, fronts 256 MiB by default), reads the memory of every container from its cgroup twice a second (`docker stats` where a cgroup cannot be read), writes the peaks to the job summary and fails over budget, on an OOM kill, or when the container under test was never seen or never measured | used by `apis`, `bffs`, `fronts` |
-| `actions/e2e/<stack>` | Playwright user journeys of a front on its `docker-compose-e2e.yml` stack, prod gate of `promote-prod.yml` (MAIR-602) | `fronts` |
+| `actions/e2e/<stack>` | Playwright user journeys of a front on its `docker-compose-e2e.yml` stack, gate of `promote-staging.yml` (MAIR-1400) and of `promote-prod.yml` (MAIR-602) | `fronts` |
 | `actions/release/` | `docker-release`, `semantic-tag`, `publish-openapi-rust`, `publish-openapi-typescript`, `promote-openapi` (MAIR-999), `release-folder` (database), `docker-manual-build`, `frontend-dev-exception` (`check_policy.py` of `frontend-dev-exception.yml`) | — |
 | `actions/promote/` | `resolve` (commit promoted and its checks), `next-version` (semantic-release dry run on a commit behind main's tip), used by `promote-staging.yml` / `promote-prod.yml` (MAIR-494) | — |
 | `actions/notify/cicd-failure` | n8n notification of a failed run | all |
@@ -866,6 +866,12 @@ front must ship is described in the fronts' `CLAUDE.md` (MAIR-603): `e2e/` with 
 `package.json` pinning `@playwright/test` at the version of the `mcr.microsoft.com/playwright`
 image of the compose file, `playwright.config.ts` reading `E2E_BASE_URL` / `E2E_REPORT_DIR`,
 at least one nominal and one refusal journey, and `npm run e2e` for local iterations.
+
+Since MAIR-1400 the staging promotion of a front runs the same action first, in its own `e2e_tests`
+job, on the dev digest under promotion (`<image>@<digest>` of the `X.Y.Z-dev.N` `resolve` checked)
+against the staging neighbours (`UPSTREAM_TAG=staging`), dry runs included: a failed journey blocks
+`promote` like a ZAP or k6 failure and is notified. The prod gate above replays them on the staging
+digest.
 
 ### Migrating a consumer to the promotion workflows (v4.4.0, MAIR-494)
 
