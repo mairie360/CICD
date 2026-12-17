@@ -138,6 +138,9 @@
     var probe = document.createElement('span');
     probe.style.position = 'absolute';
     probe.style.visibility = 'hidden';
+    // The capture gives every element a 1 ms transition: without this, each colour set on the probe is read at the
+    // start of its transition, so every variable came out as the text colour of the page.
+    probe.style.setProperty('transition', 'none', 'important');
     document.body.appendChild(probe);
     var out = {};
     Object.keys(names).sort().forEach(function (name) { out[name] = normalize(probe, computed.getPropertyValue(name).trim()); });

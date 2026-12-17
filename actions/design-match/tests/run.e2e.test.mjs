@@ -37,6 +37,9 @@ test('captures, compares and measures the frames of an artifact against a front'
     const loaded = byId['accueil/liste/chargé/clair'];
     assert.deepEqual(loaded.texts.mismatches.map(m => [m.text, m.differences['font-size']]), [['En cours', { artifact: '14px', front: '13px' }], ['À faire', { artifact: '14px', front: '13px' }]]);
     assert.ok(loaded.pixels.ratio > 0 && loaded.pixels.ratio < 0.05, `ratio ${loaded.pixels.ratio}`);
+    // MAIR-1479: every variable was read as the page's text colour, so a real difference was lost or invented.
+    const { variables } = first.json.frames.find(frame => frame.variables);
+    assert.deepEqual(variables.differ, [{ name: '--mairie-border', artifact: 'rgb(216, 220, 226)', front: 'rgb(215, 224, 222)' }]);
     const error = byId['accueil/liste/erreur/clair'];
     assert.equal(error.texts.mismatches.length, 0);
     assert.equal(error.pixels.ratio, 0);

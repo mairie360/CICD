@@ -8,6 +8,7 @@ const SESSION = 'session=fixture-session';
 const page = signedIn => (!signedIn ? '<!doctype html><html lang="fr"><body><p>Connexion requise</p></body></html>' : `<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><title>Accueil</title>
 <style>
+:root{--mairie-accent:#2d786c;--mairie-danger:rgb(158, 16, 38);--mairie-border:#d7e0de}
 body{margin:0;font:16px/1.5 sans-serif;color:#383f51;background:#f1f6f5}
 main{padding:24px}
 h1{font-size:26px;font-weight:650;margin:0 0 16px}
