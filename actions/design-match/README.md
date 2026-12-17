@@ -80,7 +80,7 @@ repository must be allowed to read the front's private packages (package setting
 - A frame: `route` (default: the screen's `route`), `scenario`, `steps` (grammar of `maquette/driver.js`:
   `click {click, text?, nth?, any?}`, `fill {fill, value}`, `key {key?, press}`, `js`, `wait`, `until`,
   `loaded`, `blur`), `content` (region of a content-only frame, default the screen's `content`), `hold`
-  (loading state: do not wait for the busy regions), or `skip` with the reason the front cannot show it.
+  (loading state: shot as soon as the content shows, while the document is still streamed), or `skip` with the reason the front cannot show it.
   A frame of the artifact absent from the plan is listed as « absente du plan ».
 - `cookies` (`[{ "name", "value", "path"?, "secure"? }]`) are set before each frame; `cookiesUrl` adds the cookies the
   simulated server answers at that URL (same shape), read once before the first frame: a session token the

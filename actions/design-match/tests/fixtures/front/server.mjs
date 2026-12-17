@@ -33,6 +33,12 @@ export function startFront() {
       return;
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    if (scenario === 'loading') {
+      // Streamed like a Next route: the loading screen first, then the error of a read given up.
+      response.write('<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Accueil</title><style>body{margin:0;font:16px/1.5 sans-serif;color:#383f51;background:#f1f6f5}main{padding:24px}</style></head><body><main id="app"><p>Chargement des projets</p></main>');
+      setTimeout(() => response.end('<script>document.getElementById("app").innerHTML="<p role=alert>Service indisponible</p>"</script></body></html>'), 4000);
+      return;
+    }
     response.end(page((request.headers.cookie ?? '').split(/;\s*/).includes(SESSION)));
   });
   return new Promise(ok => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(done => server.close(done)) })));

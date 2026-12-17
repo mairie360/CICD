@@ -12,7 +12,7 @@ test('reads the frames of an artifact, with its version and schema', () => {
   const contract = readMaquette(fixture);
   assert.equal(contract.schema, 1);
   assert.equal(contract.version, '2026-12-14');
-  assert.deepEqual(contract.maquette.frames.map(frame => frame.id), ['accueil/liste/chargé/clair', 'accueil/liste/erreur/clair', 'accueil/liste/cassée/clair']);
+  assert.deepEqual(contract.maquette.frames.map(frame => frame.id), ['accueil/liste/chargé/clair', 'accueil/liste/erreur/clair', 'accueil/liste/chargement/clair', 'accueil/liste/cassée/clair']);
   assert.deepEqual(contract.warnings, []);
 });
 

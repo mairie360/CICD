@@ -17,7 +17,7 @@ async function runTwice(frontUrl) {
   writeFileSync(join(work, 'design-match.json'), JSON.stringify({
     artifact: 'artifact', baseUrl: frontUrl, scenarioUrl: `${frontUrl}/__design-match/scenario`,
     cookiesUrl: `${frontUrl}/__design-match/cookies`,
-    frames: { 'accueil/liste/chargé/clair': {}, 'accueil/liste/erreur/clair': { scenario: 'error' }, 'accueil/liste/cassée/clair': {} },
+    frames: { 'accueil/liste/chargé/clair': {}, 'accueil/liste/erreur/clair': { scenario: 'error' }, 'accueil/liste/chargement/clair': { scenario: 'loading', hold: true }, 'accueil/liste/cassée/clair': {} },
   }));
   const results = [];
   for (const run of ['one', 'two']) {
@@ -45,6 +45,10 @@ test('captures, compares and measures the frames of an artifact against a front'
     const error = byId['accueil/liste/erreur/clair'];
     assert.equal(error.texts.mismatches.length, 0);
     assert.equal(error.pixels.ratio, 0);
+    // MAIR-1479: the loading screen is shot while the document is still streamed, not the error that ends it.
+    const loading = byId['accueil/liste/chargement/clair'];
+    assert.deepEqual([loading.texts.common, loading.texts.onlyArtifact, loading.texts.onlyFront], [1, [], []]);
+    assert.equal(loading.pixels.ratio, 0);
     assert.match(byId['accueil/liste/cassée/clair'].artifactError, /not found: #absent/);
     // Blocking mode: the loaded frame has texts in gap and one artifact frame is in error.
     assert.equal(first.code, 1);
