@@ -86,6 +86,10 @@ jobs:
       - name: Test the wiring of the main gates
         run: python3 -m unittest discover -s tests/main_gates -v
 
+      # MAIR-1440: the pull request smoke of APIs_cicd.yml.
+      - name: Test the pull request smoke of the APIs
+        run: python3 -m unittest discover -s actions/integration/apis/tests -v
+
       - name: Test the weekly scan of the published images
         run: python3 -m unittest discover -s actions/security/image-scan/tests -v
 

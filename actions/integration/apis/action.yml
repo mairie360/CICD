@@ -4,11 +4,18 @@ description: >-
   job of APIs_cicd.yml). Runs against the published image given by digest in `image_ref`. The
   caller logs in to GHCR first, keeps the 15 min step timeout on the step that uses this action and
   dumps the container logs on failure (`integration/container-logs`).
+  MAIR-1440: with an empty `image_ref` and `smoke: 'true'` (the `pr_smoke` job of APIs_cicd.yml)
+  the script builds the image of the pull request itself and runs the consumer's smoke subset.
 
 inputs:
   image_ref:
-    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF)"
-    required: true
+    description: "Image under test, `<image>@<digest>` from the release-dev or resolve outputs (exported as IMAGE_REF); empty: the script builds it from the checkout (pull request smoke)"
+    required: false
+    default: ""
+  smoke:
+    description: "`true` exports SMOKE=1: the consumer's integration_test.sh then plays its smoke subset of the collection only (pull requests, MAIR-1440)"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -25,4 +32,7 @@ runs:
       shell: bash
       env:
         IMAGE_REF: ${{ inputs.image_ref }}
-      run: ./integration_test.sh
+        SMOKE_INPUT: ${{ inputs.smoke }}
+      run: |
+        if [ "$SMOKE_INPUT" = "true" ]; then export SMOKE=1; fi
+        ./integration_test.sh
