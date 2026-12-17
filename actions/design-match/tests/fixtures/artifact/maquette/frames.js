@@ -1,4 +1,4 @@
-/* Test artifact of the design-match engine: one screen, three frames. */
+/* Test artifact of the design-match engine: one screen, four frames. */
 window.M360_MAQUETTE = {
   schema: 1,
   version: '2026-12-14',
@@ -12,6 +12,7 @@ window.M360_MAQUETTE = {
   frames: [
     { id: 'accueil/liste/chargé/clair', title: 'Liste', steps: [] },
     { id: 'accueil/liste/erreur/clair', title: 'Erreur', steps: [{ click: '.sim [data-v=error]', any: true }, { wait: 50 }] },
+    { id: 'accueil/liste/chargement/clair', title: 'Chargement', hold: true, steps: [{ js: "document.querySelector('main').innerHTML = '<p>Chargement des projets</p>'" }] },
     { id: 'accueil/liste/cassée/clair', title: 'Étape introuvable', steps: [{ click: '#absent' }] },
   ],
 };

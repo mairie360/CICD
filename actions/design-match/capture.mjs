@@ -103,9 +103,17 @@ export async function captureFrontFrame(browser, { plan, contract, frame, entry 
       const add = () => { const style = document.createElement('style'); style.id = 'design-match-freeze'; style.textContent = css; (document.head || document.documentElement).appendChild(style); };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add, { once: true }); else add();
     }, { runtime: RUNTIME, css: freezeCss(plan.hide) });
-    await page.goto(`${plan.baseUrl}${route}`, { waitUntil: 'load', timeout: FRAME_TIMEOUT });
     const content = entry.content ?? frame.content ?? screen.content ?? 'main';
     const hold = entry.hold ?? Boolean(frame.hold);
+    await page.goto(`${plan.baseUrl}${route}`, { waitUntil: hold ? 'commit' : 'load', timeout: FRAME_TIMEOUT });
+    if (hold) {
+      // A loading screen is streamed while the server still reads: the document only ends with the data, or with the
+      // error of a read given up. The screen is captured as soon as it shows, its styles and fonts applied; the page
+      // is not parsed to its end, so the freeze is added here.
+      await page.locator(content).first().waitFor({ state: 'visible', timeout: FRAME_TIMEOUT });
+      await page.addStyleTag({ content: freezeCss(plan.hide) });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    }
     const errors = await page.evaluate(options => window.__designMatch.play(options), { busy: plan.busy, hold, steps: entry.steps ?? [], settle: maquette.settle, keepFocus: Boolean(entry.keepFocus) });
     if (screen.grow && !frame.viewport) {
       for (let pass = 0; pass < 3; pass += 1) {
