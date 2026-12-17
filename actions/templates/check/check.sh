@@ -47,6 +47,12 @@ if [ "$code" -eq 2 ]; then
   echo "::error::document-check could not read the bundle (exit 2)"
   exit 1
 fi
+# 0 = clean, 1 = refused: anything else means document-check did not run (an image without it,
+# a crash), which must never count as the refusal the self-test expects.
+if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+  echo "::error::document-check did not run (exit $code): does the image ship it?"
+  exit 1
+fi
 if [ "$expect" = pass ] && [ "$code" -ne 0 ]; then
   echo "::error::the bundle is refused by the API (see the report above)"
   exit 1

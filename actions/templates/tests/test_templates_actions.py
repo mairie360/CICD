@@ -181,6 +181,12 @@ class Check(unittest.TestCase):
         self.assertNotEqual(self.check(2).returncode, 0)
         self.assertNotEqual(self.check(2, "fail").returncode, 0)
 
+    def test_an_image_without_document_check_never_passes_the_self_test(self):
+        # The server of an older image starts and dies (Rust panic, exit 101): not a refusal.
+        for code in (101, 125, 127):
+            self.assertNotEqual(self.check(code, "fail").returncode, 0, code)
+            self.assertNotEqual(self.check(code).returncode, 0, code)
+
     def test_the_self_test_fails_when_a_broken_bundle_is_accepted(self):
         self.assertEqual(self.check(1, "fail").returncode, 0)
         result = self.check(0, "fail")
