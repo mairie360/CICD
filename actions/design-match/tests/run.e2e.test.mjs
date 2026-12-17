@@ -39,6 +39,8 @@ test('captures, compares and measures the frames of an artifact against a front'
     assert.ok(loaded.pixels.ratio > 0 && loaded.pixels.ratio < 0.05, `ratio ${loaded.pixels.ratio}`);
     // MAIR-1479: every variable was read as the page's text colour, so a real difference was lost or invented.
     const { variables } = first.json.frames.find(frame => frame.variables);
+    // The equal ones are declared by both pages: none is missing on the front.
+    assert.deepEqual(variables.onlyArtifact, []);
     assert.deepEqual(variables.differ, [{ name: '--mairie-border', artifact: 'rgb(216, 220, 226)', front: 'rgb(215, 224, 222)' }]);
     const error = byId['accueil/liste/erreur/clair'];
     assert.equal(error.texts.mismatches.length, 0);
