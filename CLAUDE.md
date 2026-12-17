@@ -335,6 +335,21 @@ whether the TU and TI tests actually catch bugs, not only execute lines.
   `actions/mutation/report/` (run by `lint.yml`).
 - Newman collections are not mutated: one mutant would need an image rebuild and a full stack.
 
+## Document templates (`templates-cicd.yml`, `templates-promote.yml`, `actions/templates/`, MAIR-1273, MAIR-1274)
+
+Pipeline of `mairie360/Templates` (Typst templates of the PDF documents of `mairie360-api`, epic
+MAIR-1263). This repo never compiles a template itself: `actions/templates/check` runs
+`/app/document-check` of the `mairie360-api` image (`dev` on every event, `staging` / `latest`
+before a promotion), so the Typst version and the data contracts are the API's. `bundle.sh` makes
+a reproducible archive (sorted entries, owner 0, mtime 0, `gzip -n`); `selftest` breaks every
+template (`compile`, `example`) and requires a refusal; `publish.sh` uploads with the aws CLI, the
+publication key of the target bucket (environment secrets `TEMPLATES_S3_*` of `Dev` / `Staging` /
+`Prod`), only the archive whose sha256 the check produced, and reads it back. On main the version
+comes from semantic-release and the bundle is attached to the release; `templates-promote.yml`
+republishes that asset (never a rebuild), staging only after `published-dev.txt`, prod only after
+`published-staging.txt`. Tests: `python3 -m unittest discover -s actions/templates/tests` (in
+`lint.yml`, docker and aws faked).
+
 ## Node version drift
 
 No shared Node input. `cicd.yml`, the library actions (`actions/*/bffs-lib`, `actions/*/front-lib`, used by `bffs-lib-cicd.yml` / `front-libs-cicd.yml`) and the release actions that run Node (`semantic-tag`, `publish-openapi-*`) pin `24`; `BFFs-cicd.yml` and `frontend-cicd.yml` now default to `24` too. When adding a workflow, prefer `24` unless the stack needs otherwise.
@@ -371,6 +386,7 @@ actions/
                          gdpr-inventory (MAIR-285, database), gdpr-marker (MAIR-290, APIs / BFFs),
                          gdpr-simulation (APIs / BFFs / fronts), rgaa-front (fronts);
                          gdpr-gates/tests: wiring test of the GDPR gates
+  templates/             bundle, check (document-check of the mairie360-api image), selftest, publish: the document templates of mairie360/Templates (MAIR-1273, MAIR-1274)
   notify/cicd-failure    n8n failure notification
   lib/                   no action: prerelease.py (X.Y.Z-dev.N / -rc.N versions) and ghcr.py (registry client), loaded with importlib by next-version, resolve and prune-prerelease-tags (MAIR-1270); tests in lib/tests (lint.yml)
 ```

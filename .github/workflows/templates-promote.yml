@@ -1,0 +1,180 @@
+name: Document templates promotion
+
+# [NOUVEAU] MAIR-1274 (epic MAIR-1263): publishes a released bundle of mairie360/Templates to the
+# templates bucket of staging or prod, called by the repository's manual promote workflow. Same
+# model as the images: dev on every release, then staging, then prod (Prod approval).
+#
+# The bundle is the asset of the GitHub release `v<version>` (bundle.tar.gz, checked against the
+# sha256 asset next to it): the archive the CI checked, never rebuilt. Before publishing it is
+# checked again with `document-check` of the mairie360-api image the target environment runs
+# (`staging` / `latest`): a template the API of that environment would refuse is never published.
+# Staging takes only a version dev has (asset published-dev.txt), prod only one staging has
+# (published-staging.txt).
+on:
+  workflow_call:
+    inputs:
+      cicd_version:
+        required: true
+        type: string
+        description: "Ref (tag or SHA) of the mairie360/CICD repo for the composite actions"
+      version:
+        required: true
+        type: string
+        description: "Released version to publish (X.Y.Z, without v)"
+      environment:
+        required: true
+        type: string
+        description: "staging or prod"
+      api_image:
+        required: false
+        type: string
+        default: "ghcr.io/mairie360/mairie360-api"
+        description: "Repository of the mairie360-api image whose document-check runs"
+      bucket_prefix:
+        required: false
+        type: string
+        default: "mairie360-templates"
+        description: "Templates buckets are <prefix>-<env> (mairie360/Infra)"
+    secrets:
+      TEMPLATES_S3_ACCESS_KEY:
+        required: false
+        description: "Publication key of the target bucket (secret of the repo's Staging / Prod environment)"
+      TEMPLATES_S3_SECRET_KEY:
+        required: false
+        description: "Publication key of the target bucket (secret part)"
+      N8N_WEBHOOK_SECRET:
+        required: false
+        description: "n8n webhook secret of the failure notification; without it nothing is sent"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verify:
+    name: Verify the release bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      sha256: ${{ steps.asset.outputs.sha256 }}
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Download the release bundle
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::version must be X.Y.Z, got '$VERSION'"; exit 1 ;;
+          esac
+          case "$TARGET" in
+            staging) previous=dev ;;
+            prod) previous=staging ;;
+            *) echo "::error::environment must be staging or prod, got '$TARGET'"; exit 1 ;;
+          esac
+          mkdir -p bundle
+          assets="$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if ! grep -qx "published-$previous.txt" <<<"$assets"; then
+            echo "::error::v$VERSION was never published to $previous: promote it there first"
+            exit 1
+          fi
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" --dir bundle \
+            --pattern bundle.tar.gz --pattern bundle.tar.gz.sha256
+          (cd bundle && sha256sum -c bundle.tar.gz.sha256)
+          echo "sha256=$(cut -d' ' -f1 bundle/bundle.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
+
+      - name: Check it with the API of the target environment
+        uses: ./cicd-repo/actions/templates/check
+        with:
+          bundle: bundle/bundle.tar.gz
+          api_image: ${{ inputs.api_image }}:${{ inputs.environment == 'prod' && 'latest' || 'staging' }}
+          github_token: ${{ github.token }}
+
+      - name: Keep the bundle for the publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: templates-bundle
+          path: bundle
+          retention-days: 1
+
+  publish:
+    name: Publish to ${{ inputs.environment }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Approval (Prod) and publication key of the target bucket.
+    environment: ${{ inputs.environment == 'prod' && 'Prod' || 'Staging' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Get the verified bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: templates-bundle
+          path: bundle
+
+      - name: Publish the bundle
+        uses: ./cicd-repo/actions/templates/publish
+        with:
+          bundle: bundle/bundle.tar.gz
+          sha256: ${{ needs.verify.outputs.sha256 }}
+          bucket: ${{ inputs.bucket_prefix }}-${{ inputs.environment }}
+          access_key: ${{ secrets.TEMPLATES_S3_ACCESS_KEY }}
+          secret_key: ${{ secrets.TEMPLATES_S3_SECRET_KEY }}
+
+      - name: Record the publication on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ inputs.environment }}
+          BUCKET: ${{ inputs.bucket_prefix }}-${{ inputs.environment }}
+        run: |
+          printf 'published to %s at %s by run %s\n' "$BUCKET" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" > "published-$TARGET.txt"
+          gh release upload "v$VERSION" -R "$GITHUB_REPOSITORY" "published-$TARGET.txt" --clobber
+
+  notify-cicd-failure:
+    name: Notify n8n on failure
+    if: failure()
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    env:
+      HAS_SECRET: ${{ secrets.N8N_WEBHOOK_SECRET != '' }}
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Notify n8n
+        if: env.HAS_SECRET == 'true'
+        uses: ./cicd-repo/actions/notify/cicd-failure
+        with:
+          n8n_webhook_secret: ${{ secrets.N8N_WEBHOOK_SECRET }}
