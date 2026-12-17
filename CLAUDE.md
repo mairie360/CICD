@@ -339,7 +339,7 @@ whether the TU and TI tests actually catch bugs, not only execute lines.
 
 Pipeline of `mairie360/Templates` (Typst templates of the PDF documents of `mairie360-api`, epic
 MAIR-1263). This repo never compiles a template itself: `actions/templates/check` runs
-`/app/document-check` of the `mairie360-api` image (`dev` on every event, `staging` / `latest`
+`/app/mairie360-api document-check` of the `mairie360-api` image (`dev` on every event, `staging` / `latest`
 before a promotion), so the Typst version and the data contracts are the API's. `bundle.sh` makes
 a reproducible archive (sorted entries, owner 0, mtime 0, `gzip -n`); `selftest` breaks every
 template (`compile`, `example`) and requires a refusal; `publish.sh` uploads with the aws CLI, the

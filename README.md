@@ -91,7 +91,7 @@ jobs:
 
 Pipeline of `mairie360/Templates`, the Typst templates `mairie360-api` renders its PDF documents
 with (epic MAIR-1263). The templates are never compiled by a tool of this repo: they are checked
-with `document-check`, a binary of the `mairie360-api` image (`/app/document-check`), so with the
+with `document-check`, a subcommand of the `mairie360-api` binary (`/app/mairie360-api document-check`), so with the
 Typst version and the data contracts of the API that will read them.
 
 - Every event (`templates-cicd.yml`): `actions/templates/bundle` builds the reproducible

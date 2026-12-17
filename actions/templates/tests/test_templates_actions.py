@@ -101,7 +101,7 @@ class Bundle(unittest.TestCase):
 
 
 FAKE_DOCKER = """#!/usr/bin/env bash
-# docker run ... <image> /work/bundle.tar.gz --out /work/previews: prints a report, writes a
+# docker run ... <image> document-check /work/bundle.tar.gz --out /work/previews: prints a report, writes a
 # preview into the mounted folder and exits FAKE_CODE.
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 work=""
@@ -168,7 +168,8 @@ class Check(unittest.TestCase):
         self.assertIn("ok       attestation", (self.tmp / "previews/report.txt").read_text())
         self.assertIn("mairie360-api:dev", (self.tmp / "summary.md").read_text())
         log = (self.tmp / "docker.log").read_text()
-        self.assertIn("--entrypoint /app/document-check", log)
+        self.assertIn("--entrypoint /app/mairie360-api", log)
+        self.assertIn("document-check /work/bundle.tar.gz", log)
         self.assertIn("--network none", log)
 
     def test_a_bundle_the_api_refuses_fails_the_job(self):

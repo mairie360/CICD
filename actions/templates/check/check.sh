@@ -26,7 +26,7 @@ chmod 0777 "$work/previews"
 
 set +e
 docker run --rm --network none --read-only \
-  -v "$work:/work" --entrypoint /app/document-check "$image" \
+  -v "$work:/work" --entrypoint /app/mairie360-api "$image" document-check \
   /work/bundle.tar.gz --out /work/previews | tee "$work/report.txt"
 code="${PIPESTATUS[0]}"
 set -e
