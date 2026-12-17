@@ -1,9 +1,15 @@
 name: "Unit tests (back-lib)"
 description: >-
-  Tests and coverage of the Rust library in one `cargo llvm-cov` pass, then the Codecov upload on
+  Tests and coverage of the Rust library in one `cargo llvm-cov` pass (threshold enforced, MAIR-1441), then the Codecov upload on
   main and on PRs to main (`unit_test` job of back-lib-cicd.yml).
 
 inputs:
+  min_lines:
+    description: >-
+      Minimum line coverage (%) when the library defines no `cov` cargo alias (fallback of the
+      gate below)
+    required: false
+    default: "80"
   codecov_token:
     description: "Codecov upload token (the caller passes secrets.CODECOV_TOKEN)"
     required: true
@@ -29,9 +35,20 @@ runs:
     # [CHANGEMENT] MAIR-467: the tests run once. `cargo llvm-cov` runs them and writes
     # `codecov.json` in the same pass (it used to be `cargo test --release`, then a second
     # instrumented run on main / PRs to main). Same as `cargo cov` in APIs_cicd.yml.
+    # [CHANGEMENT] MAIR-1441: the coverage threshold is enforced. A library that defines a `cov` alias
+    # (`.cargo/config.toml`, `--fail-under-lines`, writes `codecov.json`) runs it, as the APIs do; one that
+    # does not yet gets the same pass with `--fail-under-lines <min_lines>`.
     - name: Run Rust Tests & Generate Coverage
       shell: bash
-      run: cargo llvm-cov --workspace --codecov --output-path codecov.json
+      env:
+        MIN_LINES: ${{ inputs.min_lines }}
+      run: |
+        if grep -qE '^cov[[:space:]]*=' .cargo/config.toml 2>/dev/null; then
+          cargo cov
+        else
+          echo "::warning::no \`cov\` alias in .cargo/config.toml: coverage gated at ${MIN_LINES} % lines by the action"
+          cargo llvm-cov --workspace --fail-under-lines "$MIN_LINES" --codecov --output-path codecov.json
+        fi
 
     - name: Envoyer à Codecov
       if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
@@ -40,5 +57,5 @@ runs:
         token: ${{ inputs.codecov_token }}
         files: codecov.json
         # [CHANGEMENT] MAIR-467: a Codecov outage (expired certificate on 2026-10-05) must not
-        # block the release; coverage is only reported here, never enforced.
+        # block the release; the threshold is enforced by the test step above (MAIR-1441), not by Codecov.
         fail_ci_if_error: false

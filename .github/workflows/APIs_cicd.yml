@@ -41,6 +41,12 @@ on:
         type: boolean
         default: false
         description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
+      # [NOUVEAU] MAIR-1440: smoke of the integration stack on pull requests.
+      pr_smoke:
+        required: false
+        type: boolean
+        default: false
+        description: "Pull requests of this repo also run `./integration_test.sh` with SMOKE=1 (the repo's smoke subset of its newman collection) on an image built from the PR; same-repo, non-bot pull requests only"
       gates_stack:
         required: false
         type: string
@@ -367,6 +373,52 @@ jobs:
       cicd_version: ${{ inputs.cicd_version }}
       image_ref: ${{ needs.release-dev.outputs.image }}@${{ needs.release-dev.outputs.digest }}
 
+  # [NOUVEAU] MAIR-1440 (epic MAIR-1428): newman used to run only after the merge (main gates,
+  # promote-staging), so a pull request breaking a route or an access rule went green. With
+  # `pr_smoke` the repo's smoke subset (`SMOKE=1`, its own choice of newman folders) runs on an
+  # image built from the pull request (`IMAGE_REF` empty: the script builds development.Dockerfile),
+  # next to the build job. Not for fork or bot pull requests (no GHCR read for the upstream images).
+  pr_smoke:
+    name: Integration smoke
+    if: >-
+      inputs.pr_smoke
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot'
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      # The 15 min of the main gates are for a published image: here the script also builds it.
+      - name: Run the integration smoke via Docker Compose
+        timeout-minutes: 35
+        uses: ./cicd-repo/actions/integration/apis
+        with:
+          smoke: "true"
+
+      - name: Dump container logs
+        if: failure()
+        uses: ./cicd-repo/actions/integration/container-logs
+
   # [NOUVEAU] MAIR-1244 (epic MAIR-1242): the contract of a pull request is published as a
   # preview, `0.0.0-pr-<n>-<sha7>` under the `pr` dist-tag, so that the consumer's pull request (BFF,
   # front) can pin it and be developed and tested before this one is merged. A consumer cannot merge
@@ -475,6 +527,7 @@ jobs:
       - dev_version
       - release-dev
       - main_gates
+      - pr_smoke
       - gdpr_contract
       - contract_preview
     runs-on: ubuntu-latest
