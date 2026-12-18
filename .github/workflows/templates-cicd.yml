@@ -182,16 +182,27 @@ jobs:
         with:
           dry_run: "true"
 
+      # A run that stopped after the release was created (asset upload, publication or record
+      # failed) left a release without published-dev.txt: semantic-release sees nothing new at
+      # this commit, so a rerun resumes that release instead of skipping it.
+      - name: Plan the publication
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_RELEASE: ${{ steps.version.outputs.new_release_published }}
+          NEW_VERSION: ${{ steps.version.outputs.new_release_version }}
+        run: ./cicd-repo/actions/templates/publish/plan.sh
+
       - name: Bundle the version
         id: bundle
-        if: steps.version.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: ./cicd-repo/actions/templates/bundle
         with:
-          version: ${{ steps.version.outputs.new_release_version }}
+          version: ${{ steps.plan.outputs.version }}
           commit: ${{ github.sha }}
 
       - name: Check the bundle of the version with the API of dev
-        if: steps.version.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: ./cicd-repo/actions/templates/check
         with:
           bundle: ${{ steps.bundle.outputs.path }}
@@ -200,19 +211,37 @@ jobs:
 
       - name: Tag and create the release
         id: release
-        if: steps.version.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.resume != 'true' && steps.plan.outputs.publish == 'true'
         uses: ./cicd-repo/actions/release/semantic-tag
+
+      # A resumed release keeps its archive: the bundle is reproducible, so the one just built
+      # must be the very archive attached, or the run stops.
+      - name: Compare with the archive already attached
+        if: steps.plan.outputs.has_asset == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          SHA256: ${{ steps.bundle.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p attached
+          gh release download "v$VERSION" --dir attached --pattern bundle.tar.gz
+          attached="$(sha256sum attached/bundle.tar.gz | cut -d' ' -f1)"
+          if [ "$attached" != "$SHA256" ]; then
+            echo "::error::v$VERSION already holds another bundle ($attached): not republished"
+            exit 1
+          fi
 
       # The asset is what staging and prod publish later: the exact archive checked above.
       - name: Attach the bundle to the release
-        if: steps.release.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.has_asset != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.new_release_version }}
+          VERSION: ${{ steps.plan.outputs.version }}
         run: gh release upload "v$VERSION" bundle/bundle.tar.gz bundle/bundle.tar.gz.sha256 --clobber
 
       - name: Publish to the dev bucket
-        if: steps.release.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: ./cicd-repo/actions/templates/publish
         with:
           bundle: ${{ steps.bundle.outputs.path }}
@@ -223,10 +252,10 @@ jobs:
 
       # Promotion record: templates-promote.yml publishes to staging only a version dev has.
       - name: Record the dev publication on the release
-        if: steps.release.outputs.new_release_published == 'true'
+        if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.new_release_version }}
+          VERSION: ${{ steps.plan.outputs.version }}
           BUCKET: ${{ inputs.bucket_prefix }}-dev
         run: |
           printf 'published to %s at %s by run %s\n' "$BUCKET" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" > published-dev.txt

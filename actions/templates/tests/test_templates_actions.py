@@ -4,7 +4,8 @@
   templates/, fonts/ and assets/, no hidden file;
 - check.sh runs document-check of the API image and fails the job when the API would refuse
   the bundle (and, for the self-test, when a broken bundle is accepted);
-- publish.sh uploads exactly the checked archive and reads it back.
+- publish.sh uploads exactly the checked archive and reads back the version it wrote;
+- plan.sh resumes the dev publication of a release a stopped run left unpublished.
 
 docker and aws are faked: the tests run without a daemon nor a bucket.
 """
@@ -23,6 +24,7 @@ HERE = Path(__file__).resolve().parent.parent
 BUNDLE = HERE / "bundle" / "bundle.sh"
 CHECK = HERE / "check" / "check.sh"
 PUBLISH = HERE / "publish" / "publish.sh"
+PLAN = HERE / "publish" / "plan.sh"
 
 
 def write(path: Path, content: str | bytes) -> None:
@@ -198,19 +200,27 @@ FAKE_AWS = """#!/usr/bin/env bash
 # aws --endpoint-url E s3api put-object|get-object ...: a bucket in $FAKE_BUCKET.
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 op="$4"; shift 4
-key=""; body=""; out=""
+key=""; body=""; out=""; vid=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --key) key="$2"; shift 2 ;;
     --body) body="$2"; shift 2 ;;
+    --version-id) vid="$2"; shift 2 ;;
     --bucket|--content-type|--metadata|--query|--output) shift 2 ;;
     *) out="$1"; shift ;;
   esac
 done
 mkdir -p "$FAKE_BUCKET/$(dirname "$key")"
 case "$op" in
-  put-object) cp "$body" "$FAKE_BUCKET/$key"; echo "v-$(date +%N)" ;;
-  get-object) if [ -n "${FAKE_CORRUPT:-}" ]; then echo corrupt > "$out"; else cp "$FAKE_BUCKET/$key" "$out"; fi; echo '{}' ;;
+  put-object)
+    v="${FAKE_VERSION-v-$(date +%N)}"
+    cp "$body" "$FAKE_BUCKET/$key"; [ -z "$v" ] || cp "$body" "$FAKE_BUCKET/$key.$v"
+    # Another run writes the key right after this upload.
+    [ -z "${FAKE_RACE:-}" ] || echo "another archive" > "$FAKE_BUCKET/$key"
+    echo "$v" ;;
+  get-object)
+    src="$FAKE_BUCKET/$key"; [ -z "$vid" ] || src="$FAKE_BUCKET/$key.$vid"
+    if [ -n "${FAKE_CORRUPT:-}" ]; then echo corrupt > "$out"; else cp "$src" "$out"; fi; echo '{}' ;;
 esac
 """
 
@@ -259,8 +269,83 @@ class Publish(unittest.TestCase):
         result = self.publish(FAKE_CORRUPT="1")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_the_version_this_run_uploaded_is_read_back(self):
+        result = self.publish(FAKE_RACE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--version-id v-", (self.tmp / "aws.log").read_text())
+
+    def test_an_unversioned_bucket_is_refused(self):
+        for version in ("", "None"):
+            result = self.publish(FAKE_VERSION=version)
+            self.assertNotEqual(result.returncode, 0, version)
+            self.assertIn("gave no version id", result.stdout + result.stderr)
+
     def test_the_publication_key_is_required(self):
         result = self.publish(AWS_ACCESS_KEY_ID="")
+        self.assertNotEqual(result.returncode, 0)
+
+
+FAKE_GH = """#!/usr/bin/env bash
+# gh release view TAG --json assets --jq ...: the asset names in $FAKE_ASSETS (one per line).
+[ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502" >&2; exit 1; }
+printf '%s' "${FAKE_ASSETS:-}"
+"""
+
+
+class Plan(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        bin_dir = self.tmp / "bin"
+        write(bin_dir / "gh", FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        git = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"]):
+            run(["git", *args], env=git, cwd=self.repo)
+        self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    def tag(self, name):
+        run(["git", "tag", name], cwd=self.repo)
+
+    def plan(self, **env):
+        output = self.tmp / "output"
+        output.write_text("")
+        result = run([PLAN], env={**self.env, "GITHUB_OUTPUT": str(output), **env}, cwd=self.repo)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        return result, values
+
+    def test_a_new_release_is_published(self):
+        result, values = self.plan(NEW_RELEASE="true", NEW_VERSION="1.3.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values, {"publish": "true", "resume": "false", "version": "1.3.0", "has_asset": "false"})
+
+    def test_nothing_without_a_release_at_this_commit(self):
+        result, values = self.plan(NEW_RELEASE="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values["publish"], "false")
+
+    def test_a_release_already_published_to_dev_is_left_alone(self):
+        self.tag("v1.2.0")
+        _, values = self.plan(NEW_RELEASE="false", FAKE_ASSETS="bundle.tar.gz\npublished-dev.txt\n")
+        self.assertEqual(values["publish"], "false")
+
+    def test_an_unfinished_release_is_resumed_with_its_archive(self):
+        self.tag("v1.1.0")
+        self.tag("v1.2.0")
+        result, values = self.plan(NEW_RELEASE="false", FAKE_ASSETS="bundle.tar.gz\nbundle.tar.gz.sha256\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values, {"publish": "true", "resume": "true", "version": "1.2.0", "has_asset": "true"})
+
+    def test_a_release_stopped_before_its_asset_is_resumed_from_scratch(self):
+        self.tag("v1.2.0")
+        _, values = self.plan(NEW_RELEASE="false", FAKE_ASSETS="")
+        self.assertEqual((values["resume"], values["has_asset"]), ("true", "false"))
+
+    def test_an_unreadable_release_stops_the_job(self):
+        self.tag("v1.2.0")
+        result, _ = self.plan(NEW_RELEASE="false", FAKE_GH_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
 
 
@@ -283,7 +368,25 @@ class Wiring(unittest.TestCase):
         self.assertIn("expect: fail", self.text("actions/templates/selftest/action.yml"))
         release = workflow.split("  release-dev:")[1].split("  notify-cicd-failure:")[0]
         self.assertIn("needs: [security_sast, check, selftest]", release)
-        self.assertLess(release.index("actions/templates/check"), release.index("actions/templates/publish"))
+        self.assertLess(
+            release.index("uses: ./cicd-repo/actions/templates/check"),
+            release.index("uses: ./cicd-repo/actions/templates/publish\n"),
+        )
+
+    def test_a_rerun_resumes_the_release_it_left_unpublished(self):
+        release = self.text(".github/workflows/templates-cicd.yml").split("  release-dev:")[1]
+        self.assertIn("actions/templates/publish/plan.sh", release)
+        self.assertIn("if: steps.plan.outputs.resume != 'true' && steps.plan.outputs.publish == 'true'", release)
+        self.assertIn("already holds another bundle", release)
+        self.assertNotIn("steps.release.outputs.new_release_published == 'true'", release)
+
+    def test_the_promoted_version_is_checked_as_a_whole(self):
+        workflow = self.text(".github/workflows/templates-promote.yml")
+        pattern = workflow.split('"$VERSION" =~ ', 1)[1].split(" ]]", 1)[0]
+        for value, ok in (("1.2.3", True), ("10.0.12", True), ("1.2.3-extra", False),
+                          ("1.2.3.4", False), ("1.2.3\nevil", False), ("01.2.3", False), ("", False)):
+            result = subprocess.run(["bash", "-c", f'[[ "$1" =~ {pattern} ]]', "_", value])
+            self.assertEqual(result.returncode == 0, ok, value)
 
     def test_promotion_republishes_the_release_asset_without_rebuilding(self):
         workflow = self.text(".github/workflows/templates-promote.yml")

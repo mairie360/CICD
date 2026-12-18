@@ -2,7 +2,8 @@
 # Publishes a checked bundle of document templates to the templates bucket of one environment
 # (MAIR-1274), with the publication key of that bucket (mairie360/Infra `templates-publish-s3-key`):
 # the exact archive the CI checked, never rebuilt. The bucket is versioned: the upload adds a
-# version, then the object is read back and its sha256 compared with the expected one.
+# version, then that very version is read back (not the newest one, which another run may have
+# written meanwhile) and its sha256 compared with the expected one.
 #
 #   publish.sh <bundle.tar.gz> <expected sha256> <bucket> [object key]
 #
@@ -29,12 +30,19 @@ version_id="$($aws s3api put-object --bucket "$bucket" --key "$object" --body "$
   --content-type application/gzip --metadata "sha256=$expected" \
   --query VersionId --output text)"
 
+# The CLI prints a missing value as `None`: an unversioned bucket gives no version to read back.
+case "$version_id" in
+  ""|None|null)
+    echo "::error::$bucket gave no version id: the templates buckets are versioned (mairie360/Infra)" >&2
+    exit 1 ;;
+esac
+
 readback="$(mktemp)"
 trap 'rm -f "$readback"' EXIT
-$aws s3api get-object --bucket "$bucket" --key "$object" "$readback" >/dev/null
+$aws s3api get-object --bucket "$bucket" --key "$object" --version-id "$version_id" "$readback" >/dev/null
 if [ "$(sha256sum "$readback" | cut -d' ' -f1)" != "$expected" ]; then
   echo "::error::the object read back from $bucket differs from the published bundle" >&2
   exit 1
 fi
-echo "published s3://$bucket/$object version ${version_id:-?} (sha256 $expected)"
+echo "published s3://$bucket/$object version $version_id (sha256 $expected)"
 echo "version_id=${version_id}" >> "${GITHUB_OUTPUT:-/dev/null}"

@@ -345,7 +345,8 @@ a reproducible archive (sorted entries, owner 0, mtime 0, `gzip -n`); `selftest`
 template (`compile`, `example`) and requires a refusal; `publish.sh` uploads with the aws CLI, the
 publication key of the target bucket (environment secrets `TEMPLATES_S3_*` of `Dev` / `Staging` /
 `Prod`), only the archive whose sha256 the check produced, and reads it back. On main the version
-comes from semantic-release and the bundle is attached to the release; `templates-promote.yml`
+comes from semantic-release and the bundle is attached to the release (`publish/plan.sh`: a rerun resumes a release of the
+commit that has no `published-dev.txt` yet, after checking the rebuilt archive is the one attached); `templates-promote.yml`
 republishes that asset (never a rebuild), staging only after `published-dev.txt`, prod only after
 `published-staging.txt`. Tests: `python3 -m unittest discover -s actions/templates/tests` (in
 `lint.yml`, docker and aws faked).
