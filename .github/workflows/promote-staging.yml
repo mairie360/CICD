@@ -8,7 +8,8 @@ name: Promote to Staging
 #
 #   resolve   the commit (input, else main's newest) must have its `X.Y.Z-dev.N` image and a green main run
 #   gates     staging gates on `<image>@<dev digest>`: integration (APIs, BFFs), ZAP and k6 (APIs, BFFs, fronts),
-#             ZAP and k6 one job per module of `scripts/test-modules.sh` (MAIR-1406)
+#             ZAP and k6 one job per module of `scripts/test-modules.sh` (MAIR-1406), the Playwright
+#             journeys of the fronts (MAIR-1400)
 #   dry_run   (MAIR-1007) the gates run, `promote` is skipped: nothing is tagged or published
 #   promote   environment Staging: retag by digest + OpenAPI staging package (the dev package
 #             republished, MAIR-999) + release journal
@@ -365,9 +366,53 @@ jobs:
         if: failure()
         uses: ./cicd-repo/actions/integration/container-logs
 
+  # [NOUVEAU] MAIR-1400: the Playwright journeys of a front (`e2e/`, `./e2e_test.sh`) also gate the staging promotion,
+  # on the dev digest under promotion, against the staging neighbours (UPSTREAM_TAG). The prod promotion still
+  # replays them on the staging digest (MAIR-602).
+  e2e_tests:
+    name: End-to-end journeys (Playwright)
+    if: inputs.stack == 'fronts'
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+
+      # By digest, the one resolve checked: the journeys run on what staging will get, even if the
+      # mobile `dev` tag moves during the run.
+      - name: Run the end-to-end journeys via Docker Compose
+        timeout-minutes: 25
+        uses: ./cicd-repo/actions/e2e/fronts
+        with:
+          node_auth_token: ${{ secrets.GITHUB_TOKEN }}
+          target_image: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
+
+      - name: Dump container logs
+        if: failure()
+        uses: ./cicd-repo/actions/integration/container-logs
+
   promote:
     name: Release Staging
-    needs: [resolve, modules, integration_tests, security_tests, performance_tests]
+    needs: [resolve, modules, integration_tests, security_tests, performance_tests, e2e_tests]
     # The gates of the other stacks are skipped; every gate that ran must have passed: a failed
     # `integration_tests` (an API or BFF collection, MAIR-262) is a 'failure' here and blocks it.
     # [CHANGEMENT] MAIR-1007: skipped in a dry run, so no Staging / Prod approval is requested.
@@ -453,7 +498,7 @@ jobs:
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
-    needs: [resolve, integration_tests, security_tests, performance_tests, promote]
+    needs: [resolve, integration_tests, security_tests, performance_tests, e2e_tests, promote]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools

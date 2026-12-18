@@ -151,5 +151,35 @@ class PromoteProdWiring(unittest.TestCase):
         self.assertIn('e2e_tests', needs_of(notify))
 
 
+class PromoteStagingWiring(unittest.TestCase):
+    """MAIR-1400: the journeys of a front also block its staging promotion."""
+
+    def setUp(self):
+        self.text = (ROOT / '.github' / 'workflows' / 'promote-staging.yml').read_text(encoding='utf-8')
+
+    def test_job_runs_the_action_on_the_dev_image_of_fronts(self):
+        job = self.text[self.text.index('  e2e_tests:'):self.text.index('  promote:')]
+        self.assertIn("if: inputs.stack == 'fronts'", job)
+        self.assertIn('needs: resolve', job)
+        self.assertIn('uses: ./cicd-repo/actions/e2e/fronts', job)
+        # The digest resolve checked (the X.Y.Z-dev.N of the commit), never a mobile tag.
+        self.assertIn('target_image: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}', job)
+        self.assertIn('uses: ./cicd-repo/actions/integration/container-logs', job)
+        self.assertNotIn('dry_run', job, 'a dry run plays the journeys too')
+
+    def test_release_waits_for_the_journeys_and_a_failure_is_notified(self):
+        def needs_of(job):
+            line = next(l for l in job.splitlines() if l.strip().startswith('needs:'))
+            return [n.strip() for n in line.split('[', 1)[1].rstrip(']').split(',')]
+
+        promote = self.text[self.text.index('  promote:'):self.text.index('  notify-cicd-failure:')]
+        self.assertIn('e2e_tests', needs_of(promote))
+        # `promote` refuses any failed or cancelled gate; a skipped one (another stack) passes.
+        self.assertIn("!contains(needs.*.result, 'failure')", promote)
+        self.assertIn("!contains(needs.*.result, 'cancelled')", promote)
+        notify = self.text[self.text.index('  notify-cicd-failure:'):]
+        self.assertIn('e2e_tests', needs_of(notify))
+
+
 if __name__ == '__main__':
     unittest.main()
