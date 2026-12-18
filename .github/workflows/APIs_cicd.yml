@@ -181,47 +181,14 @@ jobs:
       - name: Generate the OpenAPI spec
         uses: ./cicd-repo/actions/build/apis
 
-  # [NOUVEAU] MAIR-1413: the workspace members of the repo (`cargo metadata --no-deps`), one unit-test
-  # job each; ["all"] for a single-crate repo (one job, `cargo cov` unchanged). Needs nothing: it
-  # runs beside `dependencies` and `lint`, off the critical path.
-  unit_test_crates:
-    name: List the crates
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      crates: ${{ steps.list.outputs.crates }}
-      saver: ${{ steps.list.outputs.saver }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Checkout CICD Tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: mairie360/CICD
-          ref: ${{ inputs.cicd_version }}
-          path: cicd-repo
-          sparse-checkout: actions
-
-      - name: List the crates
-        id: list
-        uses: ./cicd-repo/actions/unit-tests/rust-crates
-
-  # [CHANGEMENT] MAIR-1413: one job per crate, in parallel (the crates' test suites used to run one
-  # after the other in a single `cargo cov`). Each one tests and reports its crate only and uploads
-  # it to Codecov under the crate's flag. Only the root package's job writes the coverage cache, on
-  # main (it depends on every other crate, so it compiles the largest dependency set).
-  unit_test_crate:
-    name: Unit tests (${{ matrix.crate }})
+  unit_test:
+    name: Unit tests
     runs-on: ubuntu-latest
     # [CHANGEMENT] Dépend de `lint` et non de `build` : le job ne consomme pas l'artefact
     # de build et recompile de toute façon en mode instrumenté. Il tourne donc en parallèle
     # de `build`. Les tests unitaires ne sont exécutés qu'une seule fois, via `cargo cov`.
-    needs: [lint, unit_test_crates]
-    strategy:
-      fail-fast: false
-      matrix:
-        crate: ${{ fromJSON(needs.unit_test_crates.outputs.crates) }}
+    # One job for every crate (a job per crate held too many runners at once, MAIR-1413 reverted).
+    needs: lint
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -240,27 +207,7 @@ jobs:
         uses: ./cicd-repo/actions/unit-tests/apis
         with:
           codecov_token: ${{ secrets.CODECOV_TOKEN }}
-          crate: ${{ matrix.crate }}
-          save_cache: ${{ github.ref == 'refs/heads/main' && matrix.crate == needs.unit_test_crates.outputs.saver }}
-
-  # [CHANGEMENT] MAIR-1413: the `Unit tests` check the rulesets require, and what `release-dev`
-  # needs: green only when every crate job is.
-  unit_test:
-    name: Unit tests
-    if: ${{ !cancelled() }}
-    needs: [unit_test_crates, unit_test_crate]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every crate passed
-        env:
-          LIST: ${{ needs.unit_test_crates.result }}
-          CRATES: ${{ needs.unit_test_crate.result }}
-        run: |
-          if [ "$LIST" != 'success' ] || [ "$CRATES" != 'success' ]; then
-            echo "::error::Unit tests: crate listing $LIST, crate jobs $CRATES (see the failed 'Unit tests (<crate>)' job)"
-            exit 1
-          fi
+          save_cache: ${{ github.ref == 'refs/heads/main' }}
 
   # [NOUVEAU] MAIR-1270: the version of the dev image and contract, `X.Y.Z-dev.N`: the version
   # semantic-release computes for the commit from the last `v*` tag (a patch when nothing calls for a
@@ -521,8 +468,6 @@ jobs:
       - security_sast
       - lint
       - build
-      - unit_test_crates
-      - unit_test_crate
       - unit_test
       - dev_version
       - release-dev
