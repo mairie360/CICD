@@ -25,6 +25,7 @@ BUNDLE = HERE / "bundle" / "bundle.sh"
 CHECK = HERE / "check" / "check.sh"
 PUBLISH = HERE / "publish" / "publish.sh"
 PLAN = HERE / "publish" / "plan.sh"
+ATTACH = HERE / "publish" / "attach.sh"
 
 
 def write(path: Path, content: str | bytes) -> None:
@@ -292,6 +293,56 @@ printf '%s' "${FAKE_ASSETS:-}"
 """
 
 
+FAKE_GH_ATTACH = """#!/usr/bin/env bash
+# gh release view ...: the asset names of $FAKE_ASSETS; gh release upload TAG FILE...: logged.
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+case "$2" in
+  view) printf '%b' "${FAKE_ASSETS:-}" ;;
+  upload) [ -z "${FAKE_UPLOAD_FAIL:-}" ] || { echo "HTTP 502" >&2; exit 1; } ;;
+esac
+"""
+
+
+class Attach(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        write(self.tmp / "bin/gh", FAKE_GH_ATTACH)
+        (self.tmp / "bin/gh").chmod(0o755)
+        write(self.tmp / "bundle/bundle.tar.gz", b"archive")
+        write(self.tmp / "bundle/bundle.tar.gz.sha256", b"sum")
+        self.log = self.tmp / "gh.log"
+        self.env = {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(self.log)}
+
+    def attach(self, assets, **env):
+        result = run([ATTACH, "1.2.0", self.tmp / "bundle"], env={**self.env, "FAKE_ASSETS": assets, **env})
+        uploads = [line for line in (self.log.read_text() if self.log.exists() else "").splitlines()
+                   if line.startswith("release upload")]
+        return result, uploads
+
+    def test_a_new_release_gets_both_files(self):
+        result, uploads = self.attach("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(uploads), 2)
+        self.assertTrue(all("--clobber" not in u for u in uploads))
+
+    def test_an_archive_without_its_checksum_gets_the_checksum_alone(self):
+        result, uploads = self.attach("bundle.tar.gz\\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(uploads), 1)
+        self.assertIn("bundle.tar.gz.sha256", uploads[0])
+        self.assertNotIn("bundle/bundle.tar.gz ", uploads[0] + " ")
+        self.assertIn("bundle.tar.gz is already attached", result.stdout)
+
+    def test_a_complete_release_is_left_untouched(self):
+        result, uploads = self.attach("bundle.tar.gz\\nbundle.tar.gz.sha256\\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(uploads, [])
+
+    def test_a_failed_upload_stops_the_job(self):
+        result, _ = self.attach("", FAKE_UPLOAD_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+
+
 class Plan(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -381,9 +432,7 @@ class Wiring(unittest.TestCase):
         attach = release.split("- name: Attach the bundle to the release")[1].split("- name:")[0]
         self.assertIn("if: steps.plan.outputs.publish == 'true'\n", attach,
                       "a resumed release gets its missing checksum back")
-        self.assertNotIn("--clobber", attach, "an attached archive is never deleted by a re-upload")
-        self.assertIn("is already attached", attach)
-        self.assertIn("bundle.tar.gz.sha256", attach)
+        self.assertIn("actions/templates/publish/attach.sh", attach)
         self.assertLess(release.index("already holds another bundle"),
                         release.index("- name: Attach the bundle to the release"))
         self.assertNotIn("steps.release.outputs.new_release_published == 'true'", release)

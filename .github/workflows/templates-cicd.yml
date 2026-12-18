@@ -242,16 +242,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          have="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
-          for file in bundle.tar.gz bundle.tar.gz.sha256; do
-            if grep -qx "$file" <<<"$have"; then
-              echo "$file is already attached"
-            else
-              gh release upload "v$VERSION" "bundle/$file"
-            fi
-          done
+        run: ./cicd-repo/actions/templates/publish/attach.sh "$VERSION" bundle
 
       - name: Publish to the dev bucket
         if: steps.plan.outputs.publish == 'true'
