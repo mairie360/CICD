@@ -232,15 +232,26 @@ jobs:
             exit 1
           fi
 
-      # The asset is what staging and prod publish later: the exact archive checked above. A
-      # resumed release gets both files again (the archive was found identical just above), so
-      # a run that stopped between the two uploads leaves no release without its checksum.
+      # The asset is what staging and prod publish later: the exact archive checked above. Only
+      # the files the release lacks are uploaded, never over an existing one (`--clobber` deletes
+      # the asset before replacing it, and a failed upload would lose the archive a rerun
+      # compares with). A resumed release whose archive was attached without its checksum gets
+      # the checksum alone.
       - name: Attach the bundle to the release
         if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
-        run: gh release upload "v$VERSION" bundle/bundle.tar.gz bundle/bundle.tar.gz.sha256 --clobber
+        run: |
+          set -euo pipefail
+          have="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
+          for file in bundle.tar.gz bundle.tar.gz.sha256; do
+            if grep -qx "$file" <<<"$have"; then
+              echo "$file is already attached"
+            else
+              gh release upload "v$VERSION" "bundle/$file"
+            fi
+          done
 
       - name: Publish to the dev bucket
         if: steps.plan.outputs.publish == 'true'

@@ -380,8 +380,10 @@ class Wiring(unittest.TestCase):
         self.assertIn("already holds another bundle", release)
         attach = release.split("- name: Attach the bundle to the release")[1].split("- name:")[0]
         self.assertIn("if: steps.plan.outputs.publish == 'true'\n", attach,
-                      "a resumed release gets its checksum back even when only the archive was attached")
-        self.assertIn("bundle/bundle.tar.gz.sha256", attach)
+                      "a resumed release gets its missing checksum back")
+        self.assertNotIn("--clobber", attach, "an attached archive is never deleted by a re-upload")
+        self.assertIn("is already attached", attach)
+        self.assertIn("bundle.tar.gz.sha256", attach)
         self.assertLess(release.index("already holds another bundle"),
                         release.index("- name: Attach the bundle to the release"))
         self.assertNotIn("steps.release.outputs.new_release_published == 'true'", release)
