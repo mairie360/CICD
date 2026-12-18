@@ -1,7 +1,9 @@
 name: "Unit tests (BFFs)"
 description: >-
   `npm test` of a BFF, then the Codecov upload of `coverage/lcov.info` on main and on PRs to main
-  (`test` job of BFFs-cicd.yml).
+  (`test` job of BFFs-cicd.yml). A pull request only runs the jest tests related to the files its
+  diff changes (MAIR-1485): no coverage threshold and no Codecov upload then, both belong to the
+  full run of main.
 
 inputs:
   node_version:
@@ -16,24 +18,84 @@ inputs:
   codecov_token:
     description: "Codecov upload token (the caller passes secrets.CODECOV_TOKEN)"
     required: true
+  impacted_only:
+    description: "'true': a pull request only runs the tests related to its diff; 'false': always everything"
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
   steps:
+    # [NOUVEAU] MAIR-1485: a pull request runs `jest --findRelatedTests` on the source and test
+    # files of its diff. Main, a manual run and any change outside `src/` and `tests/` (package.json,
+    # lockfile, jest / ts config, contracts, CI) run everything, threshold included.
+    - name: Select the impacted tests
+      id: scope
+      shell: bash
+      env:
+        IMPACTED_ONLY: ${{ inputs.impacted_only }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        mode=full
+        files=""
+        if [ "$IMPACTED_ONLY" = "true" ] && [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+          changed="$RUNNER_TEMP/changed-files.txt"
+          # Two trees are enough to diff: no history to fetch. A deleted file cannot be passed to
+          # jest: whatever imported it changed in the same pull request, or the build is broken.
+          if git fetch --no-tags --depth=1 origin "$BASE_SHA" \
+            && git diff --name-only --diff-filter=d "$BASE_SHA" HEAD > "$changed" \
+            && result=$(python3 "$ACTION_PATH/impacted.py" --changed "$changed"); then
+            mode="${result%% *}"
+            files="${result#"$mode"}"
+            files="${files# }"
+          else
+            echo "::warning::Could not tell which tests the pull request impacts: running every test."
+          fi
+        fi
+        {
+          echo "mode=$mode"
+          echo "files=$files"
+        } >> "$GITHUB_OUTPUT"
+        case "$mode" in
+          full) echo "Unit tests: all of them." ;;
+          none) echo "Unit tests: nothing the pull request changes is observed by a unit test." ;;
+          *) echo "Unit tests: the ones related to ${files// /, }." ;;
+        esac | tee -a "$GITHUB_STEP_SUMMARY"
+
     # [CHANGEMENT] MAIR-1009: node_modules comes from the cache keyed on package-lock.json and the
     # Node version; `npm ci` only runs when it changed.
     - name: Install dependencies (cached)
+      if: steps.scope.outputs.mode != 'none'
       uses: ./cicd-repo/actions/dependencies/node-install
       with:
         node_version: ${{ inputs.node_version }}
         npm_scope: ${{ inputs.npm_scope }}
         node_auth_token: ${{ inputs.node_auth_token }}
 
-    - shell: bash
+    - name: Run the unit tests
+      if: steps.scope.outputs.mode == 'full'
+      shell: bash
       run: npm test
 
+    # [NOUVEAU] MAIR-1485: the files go last, `--findRelatedTests` takes every argument after it. A
+    # subset measures a coverage that means nothing against the whole repo: an empty
+    # `--coverageThreshold` replaces the one of the jest config.
+    - name: Run the unit tests related to the pull request
+      if: steps.scope.outputs.mode == 'partial'
+      shell: bash
+      env:
+        FILES: ${{ steps.scope.outputs.files }}
+      run: |
+        # shellcheck disable=SC2086 # file names are split on purpose, none holds a space
+        npm test -- --coverageThreshold='{}' --passWithNoTests --findRelatedTests $FILES
+
+    # [CHANGEMENT] MAIR-1485: only a full run is uploaded (main, or a pull request to main that
+    # fell back to everything): a partial report would make `codecov/project` drop for every file
+    # that was not run.
     - name: Upload Coverage to Codecov
-      if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      if: steps.scope.outputs.mode == 'full' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
       with:
         token: ${{ inputs.codecov_token }}
