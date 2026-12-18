@@ -1,4 +1,4 @@
-"""The gates of a `main` push are opt-in, per module, and only the last push is tested."""
+"""The gates of a `main` push are opt-in and only the last push is tested."""
 
 import os
 import stat
@@ -63,8 +63,7 @@ class MainGatesTest(unittest.TestCase):
             concurrency = self.jobs[name]['concurrency']
             self.assertIs(concurrency['cancel-in-progress'], True, name)
             groups.append(concurrency['group'])
-            if 'strategy' in self.jobs[name]:
-                self.assertIn('${{ matrix.module }}', concurrency['group'], name)
+            self.assertNotIn('strategy', self.jobs[name], name)
         self.assertEqual(len(set(groups)), 3)
 
     def test_it_runs_the_same_gate_actions_as_the_staging_promotion(self):
@@ -73,7 +72,7 @@ class MainGatesTest(unittest.TestCase):
         def actions(jobs, name):
             return [step['uses'] for step in jobs[name]['steps'] if step.get('uses', '').startswith('./')]
 
-        for name in ('modules', 'integration_tests', 'security_tests', 'performance_tests'):
+        for name in ('integration_tests', 'security_tests', 'performance_tests'):
             self.assertEqual(actions(self.jobs, name), actions(staging, name), name)
             self.assertEqual(self.jobs[name].get('timeout-minutes'), staging[name].get('timeout-minutes'), name)
 
@@ -107,12 +106,9 @@ class SupersededPushTest(unittest.TestCase):
         self.assertEqual(self.newest('def', 'abc'), 'newest=false')
 
     def test_every_gate_waits_for_the_check(self):
-        for name in ('modules', 'integration_tests'):
+        for name in ('integration_tests', 'security_tests', 'performance_tests'):
             self.assertEqual(self.jobs[name]['needs'], 'latest', name)
             self.assertIn("needs.latest.outputs.newest == 'true'", self.jobs[name]['if'], name)
-        # ZAP and k6 are skipped with the module listing.
-        for name in ('security_tests', 'performance_tests'):
-            self.assertEqual(self.jobs[name]['needs'], 'modules', name)
             self.assertNotIn('always()', self.jobs[name]['if'], name)
 
 

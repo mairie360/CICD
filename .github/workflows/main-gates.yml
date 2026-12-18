@@ -8,7 +8,7 @@ name: Main gates
 # A push that is no longer the newest one of the branch runs no gate: without this, an older push
 # whose image took longer to build would join the concurrency groups last and cancel the newer one.
 #
-# Each job has its own concurrency group (one per module for the matrices): when two merges follow
+# Each job has its own concurrency group : when two merges follow
 # each other, only the last one is tested. A superseded job ends `cancelled`, not `failure`: the
 # older commit stays promotable, its gates running again at promotion.
 
@@ -63,37 +63,6 @@ jobs:
             echo "newest=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=Main gates::$BRANCH moved to $tip: its run tests it, no gate here"
           fi
-
-  # The ZAP and k6 gates run one job per module of the tested repo, in parallel:
-  # `scripts/test-modules.sh zap|k6` lists them; a repo without it keeps one single pass (`all`).
-  modules:
-    name: List the test modules
-    needs: latest
-    if: >-
-      needs.latest.outputs.newest == 'true'
-      && (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      zap: ${{ steps.list.outputs.zap }}
-      k6: ${{ steps.list.outputs.k6 }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Checkout CICD Tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: mairie360/CICD
-          ref: ${{ inputs.cicd_version }}
-          path: cicd-repo
-          sparse-checkout: actions
-
-      - name: List the ZAP and k6 modules
-        id: list
-        uses: ./cicd-repo/actions/promote/test-modules
 
   # The BFFs run their newman collection here too (`integration/bffs`).
   integration_tests:
@@ -151,21 +120,14 @@ jobs:
         uses: ./cicd-repo/actions/integration/container-logs
 
   security_tests:
-    name: Dynamic Security Tests (OWASP ZAP) (${{ matrix.module }})
+    name: Dynamic Security Tests (OWASP ZAP)
     concurrency:
-      group: main-gates-${{ github.repository }}-zap-${{ matrix.module }}
+      group: main-gates-${{ github.repository }}-zap
       cancel-in-progress: true
+    needs: latest
     if: >-
-      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
-      && needs.modules.outputs.zap != '[]'
-    needs: modules
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.modules.outputs.zap) }}
-    # One module per job; `all` is the single pass of a repo without a listing.
-    env:
-      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
     runs-on: ubuntu-latest
     # 60 min for the BFF and API stacks, 25 for the fronts. The single business API
     # (MAIR-1233) scans one pass per module (server, core, project, calendar, message,
@@ -219,21 +181,14 @@ jobs:
         uses: ./cicd-repo/actions/integration/container-logs
 
   performance_tests:
-    name: Isolated Performance Tests (k6) (${{ matrix.module }})
+    name: Isolated Performance Tests (k6)
     concurrency:
-      group: main-gates-${{ github.repository }}-k6-${{ matrix.module }}
+      group: main-gates-${{ github.repository }}-k6
       cancel-in-progress: true
+    needs: latest
     if: >-
-      (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
-      && needs.modules.outputs.k6 != '[]'
-    needs: modules
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.modules.outputs.k6) }}
-    # One module per job; `all` is the single pass of a repo without a listing.
-    env:
-      TEST_MODULES: ${{ matrix.module != 'all' && matrix.module || '' }}
+      needs.latest.outputs.newest == 'true'
+      && (inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts')
     runs-on: ubuntu-latest
     # Same bounds as the ZAP job: the single business API runs one k6 pass per module
     # (about 4 min each), so the API stacks get the BFFs' 60 min (MAIR-1391).

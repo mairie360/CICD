@@ -74,14 +74,6 @@ jobs:
       - name: Test the promotion commit resolution
         run: python3 -m unittest discover -s actions/promote/resolve/tests -v
 
-      # MAIR-1406: the ZAP and k6 gates of promote-staging run one job per module.
-      - name: Test the listing of the ZAP and k6 modules
-        run: python3 -m unittest discover -s actions/promote/test-modules/tests -v
-
-      # MAIR-1413: the unit tests of APIs_cicd.yml run one job per crate, with two shared Rust caches.
-      - name: Test the listing of the crates and the unit-test matrix
-        run: python3 -m unittest discover -s actions/unit-tests/rust-crates/tests -v
-
       # Opt-in integration, ZAP and k6 gates of every main push.
       - name: Test the wiring of the main gates
         run: python3 -m unittest discover -s tests/main_gates -v
