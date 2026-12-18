@@ -1,7 +1,9 @@
 name: "Unit tests (APIs)"
 description: >-
   Unit tests and coverage of a Rust API through the consumer's `cargo cov` alias, then the Codecov
-  upload on main and on PRs to main (`unit_test` job of APIs_cicd.yml).
+  upload on main (`unit_test` job of APIs_cicd.yml). A pull request only tests the workspace
+  packages its diff can impact (MAIR-1485): no coverage threshold and no Codecov upload then, both
+  belong to the full run of main.
 
 inputs:
   codecov_token:
@@ -11,6 +13,10 @@ inputs:
     description: "'true' for the single job that writes the coverage cache (main only)"
     required: false
     default: "false"
+  impacted_only:
+    description: "'true': a pull request only tests the packages its diff can impact; 'false': always everything"
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -19,6 +25,16 @@ runs:
       uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         components: llvm-tools-preview
+
+    # [NOUVEAU] MAIR-1485: no debuginfo in the dev profile (the one `cargo llvm-cov` and `cargo run`
+    # use). Measured on Mairie360_API, instrumented workspace build: 655 s and 41.7 GB of target
+    # without, 493 s and 6.2 GB with: the Rust cache shrinks from ~2.8 GB to a fraction, so it restores
+    # faster and the 10 GB quota stops evicting it. Coverage reads the instrumentation, not the
+    # debuginfo; a panic still names its file and line. Written to GITHUB_ENV before the cache step so
+    # that Swatinem/rust-cache hashes it into its key (a clean cache, not a mix with the old one).
+    - name: No debuginfo in the dev profile
+      shell: bash
+      run: echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
 
     # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
     # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
@@ -37,20 +53,91 @@ runs:
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
 
+    # [NOUVEAU] MAIR-1485: a pull request tests the workspace packages its diff can impact (the
+    # changed ones and those depending on them by path, `impacted.py`); main, a manual run and
+    # anything the script cannot place (lockfile, cargo config, a file outside the crates, no
+    # way to read the diff or the alias) run everything, threshold included.
+    - name: Select the impacted packages
+      id: scope
+      shell: bash
+      env:
+        IMPACTED_ONLY: ${{ inputs.impacted_only }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        mode=full
+        packages=""
+        regex=""
+        if [ "$IMPACTED_ONLY" = "true" ] && [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+          changed="$RUNNER_TEMP/changed-files.txt"
+          metadata="$RUNNER_TEMP/cargo-metadata.json"
+          # Two trees are enough to diff: no history to fetch.
+          if git fetch --no-tags --depth=1 origin "$BASE_SHA" \
+            && git diff --name-only "$BASE_SHA" HEAD > "$changed" \
+            && cargo metadata --no-deps --format-version 1 > "$metadata" \
+            && result=$(python3 "$ACTION_PATH/impacted.py" --changed "$changed" --metadata "$metadata"); then
+            mode="${result%% *}"
+            packages="${result#"$mode"}"
+            packages="${packages# }"
+          else
+            echo "::warning::Could not tell which packages the pull request impacts: running every test."
+          fi
+        fi
+        if [ "$mode" = "partial" ]; then
+          # The files the repo's own `cargo cov` alias leaves out of the coverage.
+          if [ -f .cargo/config.toml ]; then
+            regex=$(python3 "$ACTION_PATH/impacted.py" --alias-config .cargo/config.toml) || regex=""
+          fi
+          if [ -z "$regex" ]; then
+            echo "::warning::No --ignore-filename-regex in the cargo cov alias: running every test."
+            mode=full
+            packages=""
+          fi
+        fi
+        {
+          echo "mode=$mode"
+          echo "packages=$packages"
+          echo "regex=$regex"
+        } >> "$GITHUB_OUTPUT"
+        case "$mode" in
+          full) echo "Unit tests: every package." ;;
+          none) echo "Unit tests: nothing the pull request changes is observed by a unit test." ;;
+          *) echo "Unit tests: ${packages// /, } (the changed packages and those depending on them)." ;;
+        esac | tee -a "$GITHUB_STEP_SUMMARY"
+
     # [CHANGEMENT] Passe par l'alias cargo `cov` défini par le repo consommateur
     # (aligné sur la convention `cargo lint_check`). L'alias doit exécuter les tests,
     # appliquer le seuil de couverture et produire `codecov.json` pour l'upload ci-dessous.
     - name: Run Rust Tests & Check Coverage
+      if: steps.scope.outputs.mode == 'full'
       shell: bash
       run: |
         cargo cov
         echo "Sources in codecov.json:"
         jq -r '.coverage | keys[]' codecov.json | sed 's/^/  /' || true
 
-    # [NOUVEAU] Upload de la couverture vers Codecov (copié de back-lib-cicd.yml),
-    # uniquement sur main ou sur une PR ciblant main.
+    # [NOUVEAU] MAIR-1485: the impacted packages only. The alias cannot take a package filter
+    # (`--workspace` and its `--fail-under-lines` are in it): same command, same ignored files,
+    # no threshold (a subset of the workspace measures a coverage that means nothing against it).
+    - name: Run Rust Tests of the impacted packages
+      if: steps.scope.outputs.mode == 'partial'
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.scope.outputs.packages }}
+        IGNORE_REGEX: ${{ steps.scope.outputs.regex }}
+      run: |
+        args=()
+        for package in $PACKAGES; do
+          args+=(-p "$package")
+        done
+        cargo llvm-cov "${args[@]}" --ignore-filename-regex "$IGNORE_REGEX"
+
+    # [CHANGEMENT] MAIR-1485: only a full run is uploaded (main, or a pull request to main that
+    # fell back to everything). A partial report would make `codecov/project` drop for every
+    # file that was not run. Upload de la couverture vers Codecov.
     - name: Envoyer à Codecov
-      if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      if: steps.scope.outputs.mode == 'full' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
       with:
         token: ${{ inputs.codecov_token }}

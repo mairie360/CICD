@@ -82,6 +82,13 @@ jobs:
       - name: Test the pull request smoke of the APIs
         run: python3 -m unittest discover -s actions/integration/apis/tests -v
 
+      # MAIR-1485: a pull request only runs the unit tests its diff can impact.
+      - name: Test the impacted packages of the APIs
+        run: python3 -m unittest discover -s actions/unit-tests/apis/tests -v
+
+      - name: Test the impacted tests of the BFFs
+        run: python3 -m unittest discover -s actions/unit-tests/bffs/tests -v
+
       - name: Test the weekly scan of the published images
         run: python3 -m unittest discover -s actions/security/image-scan/tests -v
 
