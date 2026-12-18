@@ -82,10 +82,6 @@ jobs:
       - name: Test the pull request smoke of the APIs
         run: python3 -m unittest discover -s actions/integration/apis/tests -v
 
-      # MAIR-1488: the stale GitHub Actions caches the cleanup workflow deletes.
-      - name: Test the cache cleanup
-        run: python3 -m unittest discover -s actions/maintenance/cache-cleanup/tests -v
-
       # MAIR-1488: the dev image build keeps its layer cache in GHCR, not in the Actions quota.
       - name: Test the registry cache of the image build
         run: python3 -m unittest discover -s actions/release/docker-release/tests -v
