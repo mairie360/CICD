@@ -232,9 +232,11 @@ jobs:
             exit 1
           fi
 
-      # The asset is what staging and prod publish later: the exact archive checked above.
+      # The asset is what staging and prod publish later: the exact archive checked above. A
+      # resumed release gets both files again (the archive was found identical just above), so
+      # a run that stopped between the two uploads leaves no release without its checksum.
       - name: Attach the bundle to the release
-        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.has_asset != 'true'
+        if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}

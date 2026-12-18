@@ -378,6 +378,12 @@ class Wiring(unittest.TestCase):
         self.assertIn("actions/templates/publish/plan.sh", release)
         self.assertIn("if: steps.plan.outputs.resume != 'true' && steps.plan.outputs.publish == 'true'", release)
         self.assertIn("already holds another bundle", release)
+        attach = release.split("- name: Attach the bundle to the release")[1].split("- name:")[0]
+        self.assertIn("if: steps.plan.outputs.publish == 'true'\n", attach,
+                      "a resumed release gets its checksum back even when only the archive was attached")
+        self.assertIn("bundle/bundle.tar.gz.sha256", attach)
+        self.assertLess(release.index("already holds another bundle"),
+                        release.index("- name: Attach the bundle to the release"))
         self.assertNotIn("steps.release.outputs.new_release_published == 'true'", release)
 
     def test_the_promoted_version_is_checked_as_a_whole(self):
