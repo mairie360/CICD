@@ -1,0 +1,41 @@
+name: Document templates CI self-test
+description: >-
+  Breaks every template of the checkout (compilation, or example outside its schema), bundles the
+  result and checks it with the API image: the check must refuse it (MAIR-1273).
+
+inputs:
+  kind:
+    description: "'compile' or 'example'"
+    required: true
+  api_image:
+    description: mairie360-api image whose document-check runs
+    required: true
+  github_token:
+    description: Token with packages read, to pull the image from GHCR
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Break the templates
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+      run: '"$GITHUB_ACTION_PATH/sabotage.sh" . "$RUNNER_TEMP/sabotaged-$KIND" "$KIND"'
+
+    - name: Bundle the broken templates
+      id: bundle
+      uses: ./cicd-repo/actions/templates/bundle
+      with:
+        source: ${{ runner.temp }}/sabotaged-${{ inputs.kind }}
+        output: ${{ runner.temp }}/sabotaged-bundle-${{ inputs.kind }}
+        version: selftest-${{ inputs.kind }}
+
+    - name: The check must refuse them
+      uses: ./cicd-repo/actions/templates/check
+      with:
+        bundle: ${{ steps.bundle.outputs.path }}
+        api_image: ${{ inputs.api_image }}
+        github_token: ${{ inputs.github_token }}
+        previews: ${{ runner.temp }}/sabotaged-previews-${{ inputs.kind }}
+        expect: fail

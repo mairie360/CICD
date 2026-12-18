@@ -1,0 +1,45 @@
+name: Document templates bundle
+description: >-
+  Builds the reproducible bundle (bundle.tar.gz + its sha256) of a checkout of mairie360/Templates,
+  the archive mairie360-api reads from its templates bucket (MAIR-1273).
+
+inputs:
+  source:
+    description: Checkout of the templates repository
+    required: false
+    default: "."
+  output:
+    description: Folder the bundle is written to
+    required: false
+    default: bundle
+  version:
+    description: Version written in manifest.json (the release, or a PR / commit label)
+    required: true
+  commit:
+    description: Commit written in manifest.json
+    required: false
+    default: ""
+
+outputs:
+  path:
+    description: Path of bundle.tar.gz
+    value: ${{ steps.bundle.outputs.path }}
+  sha256:
+    description: sha256 of bundle.tar.gz
+    value: ${{ steps.bundle.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build the bundle
+      id: bundle
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        OUTPUT: ${{ inputs.output }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        "$GITHUB_ACTION_PATH/bundle.sh" "$SOURCE" "$OUTPUT" "$VERSION" "$COMMIT"
+        echo "path=$OUTPUT/bundle.tar.gz" >> "$GITHUB_OUTPUT"
+        echo "sha256=$(cut -d' ' -f1 "$OUTPUT/bundle.tar.gz.sha256")" >> "$GITHUB_OUTPUT"

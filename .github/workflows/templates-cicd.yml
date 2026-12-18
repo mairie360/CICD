@@ -1,0 +1,289 @@
+name: Document templates CICD
+
+# [NOUVEAU] MAIR-1273 / MAIR-1274 (epic MAIR-1263): pipeline of mairie360/Templates, the Typst
+# templates mairie360-api renders its PDF documents with.
+#
+# Every event: the templates are bundled (actions/templates/bundle) and checked with
+# `document-check` of the mairie360-api image of dev (actions/templates/check): the Typst version
+# and data contracts of the API that will read them. Every template compiles with its example and
+# with the data the API sends, every example follows its schema, every document of the API has a
+# template. The self-test then breaks every template (compilation, example outside its schema)
+# and checks that the API refuses the result.
+#
+# On main, when semantic-release cuts a version: the bundle of that version is checked again,
+# tagged, attached to the GitHub release (bundle.tar.gz + its sha256) and published to the dev
+# bucket. Staging and prod republish that very asset (templates-promote.yml), never a rebuild.
+on:
+  workflow_call:
+    inputs:
+      cicd_version:
+        required: true
+        type: string
+        description: "Ref (tag or SHA) of the mairie360/CICD repo for the composite actions"
+      api_image:
+        required: false
+        type: string
+        default: "ghcr.io/mairie360/mairie360-api"
+        description: "Repository of the mairie360-api image whose document-check runs"
+      dev_api_tag:
+        required: false
+        type: string
+        default: "dev"
+        description: "Tag of that image the templates are checked with (what dev runs)"
+      bucket_prefix:
+        required: false
+        type: string
+        default: "mairie360-templates"
+        description: "Templates buckets are <prefix>-<env> (mairie360/Infra)"
+    secrets:
+      TEMPLATES_S3_ACCESS_KEY:
+        required: false
+        description: "Publication key of the dev bucket (secret of the repo's Dev environment, mairie360/Infra templates-publish-s3-key)"
+      TEMPLATES_S3_SECRET_KEY:
+        required: false
+        description: "Publication key of the dev bucket (secret part)"
+      N8N_WEBHOOK_SECRET:
+        required: false
+        description: "n8n webhook secret of the failure notification; without it nothing is sent"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  security_sast:
+    name: Code Security Audit (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0  # Gitleaks scans the commits of the push / PR
+          persist-credentials: false
+
+      - name: Checkout CICD repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Run Gitleaks Secret Scan
+        uses: ./cicd-repo/actions/security/gitleaks
+
+  check:
+    name: Templates check (document-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Bundle the templates
+        id: bundle
+        uses: ./cicd-repo/actions/templates/bundle
+        with:
+          version: 0.0.0-${{ github.sha }}
+          commit: ${{ github.sha }}
+
+      - name: Check them with the API of dev
+        uses: ./cicd-repo/actions/templates/check
+        with:
+          bundle: ${{ steps.bundle.outputs.path }}
+          api_image: ${{ inputs.api_image }}:${{ inputs.dev_api_tag }}
+          github_token: ${{ github.token }}
+
+      - name: Upload the previews
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: templates-previews
+          path: previews
+          if-no-files-found: ignore
+          retention-days: 14
+
+  selftest:
+    name: CI self-test (${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [compile, example]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: A broken template is refused
+        uses: ./cicd-repo/actions/templates/selftest
+        with:
+          kind: ${{ matrix.kind }}
+          api_image: ${{ inputs.api_image }}:${{ inputs.dev_api_tag }}
+          github_token: ${{ github.token }}
+
+  release-dev:
+    name: Release and publish to dev
+    needs: [security_sast, check, selftest]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The publication key of the dev bucket is a secret of this environment.
+    environment: Dev
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Compute the version
+        id: version
+        uses: ./cicd-repo/actions/release/semantic-tag
+        with:
+          dry_run: "true"
+
+      # A run that stopped after the release was created (asset upload, publication or record
+      # failed) left a release without published-dev.txt: semantic-release sees nothing new at
+      # this commit, so a rerun resumes that release instead of skipping it.
+      - name: Plan the publication
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_RELEASE: ${{ steps.version.outputs.new_release_published }}
+          NEW_VERSION: ${{ steps.version.outputs.new_release_version }}
+        run: ./cicd-repo/actions/templates/publish/plan.sh
+
+      - name: Bundle the version
+        id: bundle
+        if: steps.plan.outputs.publish == 'true'
+        uses: ./cicd-repo/actions/templates/bundle
+        with:
+          version: ${{ steps.plan.outputs.version }}
+          commit: ${{ github.sha }}
+
+      - name: Check the bundle of the version with the API of dev
+        if: steps.plan.outputs.publish == 'true'
+        uses: ./cicd-repo/actions/templates/check
+        with:
+          bundle: ${{ steps.bundle.outputs.path }}
+          api_image: ${{ inputs.api_image }}:${{ inputs.dev_api_tag }}
+          github_token: ${{ github.token }}
+
+      - name: Tag and create the release
+        id: release
+        if: steps.plan.outputs.resume != 'true' && steps.plan.outputs.publish == 'true'
+        uses: ./cicd-repo/actions/release/semantic-tag
+
+      # A resumed release keeps its archive: the bundle is reproducible, so the one just built
+      # must be the very archive attached, or the run stops.
+      - name: Compare with the archive already attached
+        if: steps.plan.outputs.has_asset == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          SHA256: ${{ steps.bundle.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p attached
+          gh release download "v$VERSION" --dir attached --pattern bundle.tar.gz
+          attached="$(sha256sum attached/bundle.tar.gz | cut -d' ' -f1)"
+          if [ "$attached" != "$SHA256" ]; then
+            echo "::error::v$VERSION already holds another bundle ($attached): not republished"
+            exit 1
+          fi
+
+      # The asset is what staging and prod publish later: the exact archive checked above. Only
+      # the files the release lacks are uploaded, never over an existing one (`--clobber` deletes
+      # the asset before replacing it, and a failed upload would lose the archive a rerun
+      # compares with). A resumed release whose archive was attached without its checksum gets
+      # the checksum alone.
+      - name: Attach the bundle to the release
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: ./cicd-repo/actions/templates/publish/attach.sh "$VERSION" bundle
+
+      - name: Publish to the dev bucket
+        if: steps.plan.outputs.publish == 'true'
+        uses: ./cicd-repo/actions/templates/publish
+        with:
+          bundle: ${{ steps.bundle.outputs.path }}
+          sha256: ${{ steps.bundle.outputs.sha256 }}
+          bucket: ${{ inputs.bucket_prefix }}-dev
+          access_key: ${{ secrets.TEMPLATES_S3_ACCESS_KEY }}
+          secret_key: ${{ secrets.TEMPLATES_S3_SECRET_KEY }}
+
+      # Promotion record: templates-promote.yml publishes to staging only a version dev has.
+      - name: Record the dev publication on the release
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUCKET: ${{ inputs.bucket_prefix }}-dev
+        run: |
+          printf 'published to %s at %s by run %s\n' "$BUCKET" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" > published-dev.txt
+          gh release upload "v$VERSION" published-dev.txt --clobber
+
+  notify-cicd-failure:
+    name: Notify n8n on failure
+    if: failure()
+    needs: [security_sast, check, selftest, release-dev]
+    runs-on: ubuntu-latest
+    env:
+      HAS_SECRET: ${{ secrets.N8N_WEBHOOK_SECRET != '' }}
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Notify n8n
+        if: env.HAS_SECRET == 'true'
+        uses: ./cicd-repo/actions/notify/cicd-failure
+        with:
+          n8n_webhook_secret: ${{ secrets.N8N_WEBHOOK_SECRET }}

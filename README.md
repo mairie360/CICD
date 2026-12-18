@@ -87,6 +87,50 @@ jobs:
       N8N_WEBHOOK_SECRET: ${{ secrets.N8N_WEBHOOK_SECRET }}
 ```
 
+## Document templates (`templates-cicd.yml`, `templates-promote.yml`, MAIR-1273, MAIR-1274)
+
+Pipeline of `mairie360/Templates`, the Typst templates `mairie360-api` renders its PDF documents
+with (epic MAIR-1263). The templates are never compiled by a tool of this repo: they are checked
+with `document-check`, a subcommand of the `mairie360-api` binary (`/app/mairie360-api document-check`), so with the
+Typst version and the data contracts of the API that will read them.
+
+- Every event (`templates-cicd.yml`): `actions/templates/bundle` builds the reproducible
+  `bundle.tar.gz` (manifest + `templates/`, `fonts/`, `assets/`), `actions/templates/check` runs
+  `document-check` of `ghcr.io/mairie360/mairie360-api:dev` on it (previews and report in the
+  `templates-previews` artifact), and `actions/templates/selftest` breaks every template
+  (`compile`, `example`) and requires the API to refuse the result.
+- On `main`, when semantic-release cuts a version: that version is bundled, checked, tagged,
+  attached to the release (`bundle.tar.gz` + `.sha256`) and published to `<prefix>-dev`
+  (`actions/templates/publish`, read back after upload), recorded as `published-dev.txt`.
+- `templates-promote.yml` (`version`, `environment: staging|prod`): downloads the asset, checks
+  its sha256, checks it again with the API image of the target (`staging` / `latest`), then
+  publishes it in the `Staging` / `Prod` environment; staging needs `published-dev.txt`, prod
+  `published-staging.txt`. Nothing is rebuilt.
+
+Secrets: `TEMPLATES_S3_ACCESS_KEY` / `TEMPLATES_S3_SECRET_KEY` of the repo's `Dev`, `Staging`
+and `Prod` environments hold the key that mairie360/Infra creates for publishing to each bucket
+(vault secret `templates-publish-s3-key`); they are passed by name. Callers:
+
+```yaml
+# .github/workflows/cicd.yml of mairie360/Templates
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: write
+  packages: read
+jobs:
+  CICD:
+    uses: mairie360/CICD/.github/workflows/templates-cicd.yml@vX.Y.Z
+    with:
+      cicd_version: vX.Y.Z
+    secrets:
+      TEMPLATES_S3_ACCESS_KEY: ${{ secrets.TEMPLATES_S3_ACCESS_KEY }}
+      TEMPLATES_S3_SECRET_KEY: ${{ secrets.TEMPLATES_S3_SECRET_KEY }}
+      N8N_WEBHOOK_SECRET: ${{ secrets.N8N_WEBHOOK_SECRET }}
+```
+
 ## Composite actions (`actions/`, MAIR-493)
 
 The steps of every job live in composite actions sorted by check type, then by stack:

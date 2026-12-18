@@ -162,6 +162,9 @@ jobs:
       - name: Test the secret-scan range and flags
         run: python3 -m unittest discover -s actions/security/gitleaks/tests -v
 
+      - name: Document templates actions (MAIR-1273, MAIR-1274)
+        run: python3 -m unittest discover -s actions/templates/tests -v
+
   # MAIR-542 / MAIR-1193 (control C-07): audit of the workflows (unpinned actions, template
   # injection, excessive permissions). Blocking at the High severity: a new High finding fails the
   # PR. The reviewed High findings are justified in `.github/zizmor.yml`; Medium / Low stay reported

@@ -1,0 +1,42 @@
+name: Document templates check
+description: >-
+  Checks a bundle of document templates with document-check of the mairie360-api image the bundle
+  is meant for (MAIR-1273): same Typst version, same data contracts as the API that reads it.
+
+inputs:
+  bundle:
+    description: Path of bundle.tar.gz
+    required: true
+  api_image:
+    description: mairie360-api image (repository:tag or repository@digest) whose document-check runs
+    required: true
+  github_token:
+    description: Token with packages read, to pull the image from GHCR
+    required: true
+  previews:
+    description: Folder the previews (one PDF per template and data) and the report go to
+    required: false
+    default: previews
+  expect:
+    description: "'pass', or 'fail' for the CI self-test (a broken bundle must be refused)"
+    required: false
+    default: pass
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to GHCR
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.github_token }}
+        ACTOR: ${{ github.actor }}
+      run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+    - name: Check the bundle
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+        IMAGE: ${{ inputs.api_image }}
+        PREVIEWS: ${{ inputs.previews }}
+        EXPECT: ${{ inputs.expect }}
+      run: '"$GITHUB_ACTION_PATH/check.sh" "$BUNDLE" "$IMAGE" "$PREVIEWS" "$EXPECT"'

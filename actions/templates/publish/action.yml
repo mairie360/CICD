@@ -1,0 +1,55 @@
+name: Document templates publication
+description: >-
+  Publishes a checked bundle of document templates to the templates bucket of one environment
+  (MAIR-1274), with its publication key; the same archive the CI checked, read back afterwards.
+
+inputs:
+  bundle:
+    description: Path of bundle.tar.gz
+    required: true
+  sha256:
+    description: sha256 the bundle must have (the one the check job computed)
+    required: true
+  bucket:
+    description: Templates bucket of the environment (mairie360/Infra <org>-templates-<env>)
+    required: true
+  access_key:
+    description: Publication key of that bucket (access key)
+    required: true
+  secret_key:
+    description: Publication key of that bucket (secret key)
+    required: true
+  endpoint:
+    description: S3 endpoint
+    required: false
+    default: https://s3.fr-par.scw.cloud
+  region:
+    description: S3 region
+    required: false
+    default: fr-par
+  object:
+    description: Object key mairie360-api reads (DOCUMENT_TEMPLATES_OBJECT)
+    required: false
+    default: templates/bundle.tar.gz
+
+outputs:
+  version_id:
+    description: Version of the object the upload created
+    value: ${{ steps.publish.outputs.version_id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish the bundle
+      id: publish
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.access_key }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret_key }}
+        S3_ENDPOINT: ${{ inputs.endpoint }}
+        S3_REGION: ${{ inputs.region }}
+        BUNDLE: ${{ inputs.bundle }}
+        SHA256: ${{ inputs.sha256 }}
+        BUCKET: ${{ inputs.bucket }}
+        OBJECT: ${{ inputs.object }}
+      run: '"$GITHUB_ACTION_PATH/publish.sh" "$BUNDLE" "$SHA256" "$BUCKET" "$OBJECT"'
