@@ -246,8 +246,13 @@ runs:
         secret-envs: ${{ inputs.build_secret_envs }}
         provenance: mode=max
         sbom: true
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        # [CHANGEMENT] MAIR-1488: the layer cache lives in GHCR (tag `buildcache` of the image, one per
+        # image) instead of the GitHub Actions cache, whose 10 GB per repository it saturated (blobs up
+        # to 973 MB). The tag is no prerelease tag: resolve, prune-prerelease-tags and the image
+        # updater's allowTags never read it. A cache that cannot be read or written never fails the
+        # release (`ignore-error`, and a missing cache only means a cold build).
+        cache-from: type=registry,ref=${{ steps.meta.outputs.primary_image }}:buildcache
+        cache-to: type=registry,ref=${{ steps.meta.outputs.primary_image }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
     - name: Build & Push (dev) - secondary image
       id: build_extra
@@ -264,8 +269,8 @@ runs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
         provenance: mode=max
         sbom: true
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        cache-from: type=registry,ref=${{ steps.meta.outputs.extra_image }}:buildcache
+        cache-to: type=registry,ref=${{ steps.meta.outputs.extra_image }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
     # dev: the digests come from the build. staging / prod: they are resolved from the prerelease
     # tag of the same commit, never from a mobile tag that another run may have moved meanwhile.

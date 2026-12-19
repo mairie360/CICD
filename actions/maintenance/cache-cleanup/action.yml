@@ -1,0 +1,36 @@
+name: "Cache cleanup"
+description: >-
+  MAIR-1488: deletes the GitHub Actions caches nobody will read again (those of a closed pull
+  request, and on every other ref all but the most recent cache of each job). Only the Rust and
+  npm / node_modules caches are touched, never a BuildKit cache. Called by cache-cleanup.yml;
+  needs `actions: write` and `pull-requests: read`.
+
+inputs:
+  pr_number:
+    description: "Number of the closed pull request; empty for the daily run"
+    required: false
+    default: ''
+  dry_run:
+    description: "'true' lists what would be deleted and deletes nothing"
+    required: false
+    default: 'false'
+  github_token:
+    description: "Token with actions: write and pull-requests: read"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Delete the stale caches
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        args=(--repo "$REPO")
+        if [ -n "$PR_NUMBER" ]; then args+=(--pr "$PR_NUMBER"); else args+=(--daily); fi
+        if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+        python3 "$GITHUB_ACTION_PATH/cleanup.py" "${args[@]}"

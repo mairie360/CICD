@@ -150,6 +150,7 @@ The steps of every job live in composite actions sorted by check type, then by s
 | `actions/e2e/<stack>` | Playwright user journeys of a front on its `docker-compose-e2e.yml` stack, gate of `promote-staging.yml` (MAIR-1400) and of `promote-prod.yml` (MAIR-602) | `fronts` |
 | `actions/release/` | `docker-release`, `semantic-tag`, `publish-openapi-rust`, `publish-openapi-typescript`, `promote-openapi` (MAIR-999), `release-folder` (database), `docker-manual-build`, `frontend-dev-exception` (`check_policy.py` of `frontend-dev-exception.yml`) | — |
 | `actions/promote/` | `resolve` (commit promoted and its checks), `next-version` (semantic-release dry run on a commit behind main's tip), used by `promote-staging.yml` / `promote-prod.yml` (MAIR-494) | — |
+| `actions/maintenance/cache-cleanup` | deletes the stale GitHub Actions caches (`cache-cleanup.yml`, MAIR-1488) | all |
 | `actions/notify/cicd-failure` | n8n notification of a failed run | all |
 
 A job therefore reads as: checkout, checkout of this repo into `cicd-repo/`, then
@@ -265,6 +266,12 @@ through the same action:
 
 `dev` runs in the main pipeline of the four stack workflows; `staging` and `prod` run in
 `promote-staging.yml` / `promote-prod.yml` (see the next section).
+
+The layer cache of the dev build lives in GHCR, as the `buildcache` tag of each image (MAIR-1488;
+`type=registry`, `mode=max`, `ignore-error=true`), no longer in the GitHub Actions cache, whose
+10 GB per repository it filled. A cache that cannot be read or written only makes a cold build,
+never a failed release. `buildcache` is no prerelease tag: `resolve`, `prune-prerelease-tags` and
+the image updater of Deploiment (`allowTags`) never read it.
 
 ### Semver versions from dev to prod (MAIR-1270)
 
@@ -552,6 +559,50 @@ Dockerfile). Now:
   `security_sast` and `test`, and builds the image once. A build error still fails the pipeline
   before anything is pushed. Pull requests keep the `build` check.
 - BFFs keep their `build` job: it produces the OpenAPI spec the release publishes.
+
+### Cleanup of the GitHub Actions caches (`cache-cleanup.yml`, MAIR-1488)
+
+The cache quota of a repository is 10 GB and GitHub only evicts the caches unused for 7 days, or
+the oldest past the quota, the cache of `main` included. The Rust and `node_modules` keys change
+with every lockfile (Renovate), so the stale caches used to fill the quota. Each repo calls:
+
+```yaml
+name: Cache cleanup
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    uses: mairie360/CICD/.github/workflows/cache-cleanup.yml@vX.Y.Z
+    with:
+      cicd_version: vX.Y.Z
+      dry_run: ${{ inputs.dry_run || false }}
+```
+
+- A closed pull request deletes the caches of its refs (`refs/pull/<n>/merge`, `/head`). A pull
+  request of a fork gets a read-only token: the deletions are refused with a warning and the
+  daily run deletes them.
+- The daily run (any other event) deletes the caches of every closed pull request and, on every
+  other ref, keeps the most recent cache of each job (the key without its trailing hashes) and
+  deletes the others; a refused deletion fails it.
+- Only `v0-rust-*` (Swatinem/rust-cache), `node-cache-*` (setup-node) and `node-modules-*`
+  (`dependencies/node-install`) are touched, never a BuildKit cache nor any other one (AI verdict
+  caches). `dry_run` lists what would be deleted (job summary) and deletes nothing.
+- The code of the pull request is never checked out; the job gets `actions: write` and
+  `pull-requests: read` only.
 
 ### Nightly rehearsal of the gates (`nightly-gates.yml`, MAIR-1008)
 
