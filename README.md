@@ -353,7 +353,7 @@ workflow per environment, each calling a reusable workflow of this repo. No imag
 | --- | --- | --- |
 | Commit | `sha` input, else main's newest commit (release journal / `[skip ci]` commits left out) | `sha` input, else main's newest commit released on staging |
 | Refused unless | its `X.Y.Z-dev.N` image exists (both images for the database) and the main run of the commit has a green `release-dev` and no failed job | its `X.Y.Z-rc.N` image exists, and every internal pin of the commit is published and reproducible (`verify-pins`, MAIR-1005) |
-| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP and k6 (APIs, BFFs, fronts) on `<image>@<dev digest>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
+| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP then k6 in one job (APIs, BFFs, fronts; a failed ZAP still runs k6, either failure blocks, MAIR-1491) on `<image>@<dev digest>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
 | Environment | `Staging` | `Prod` |
 | Publishes | `X.Y.Z-rc.N` / `staging`, `@mairie360/<name>-openapi@X.Y.Z-rc.N` (dist-tag `staging`) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>`; then the obsolete `-dev.*` / `-rc.*` tags are pruned |
 
@@ -445,8 +445,8 @@ for the pin to install.
 ### Gates on every main push (`main_gates`)
 
 With `main_gates: true`, `APIs_cicd.yml` and `frontend-cicd.yml` call `main-gates.yml` after
-`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>@<dev digest>`, one ZAP / k6 job per
-module, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
+`release-dev`: integration (APIs, BFFs), then ZAP and k6 in one job (ZAP then k6 on the same runner,
+MAIR-1491) on `<image>@<dev digest>`, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
 built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `promote-staging.yml`.
 
 ```yaml
