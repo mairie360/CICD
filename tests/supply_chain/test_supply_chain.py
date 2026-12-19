@@ -85,10 +85,14 @@ class ForkPullRequestSafety(unittest.TestCase):
 class DependencyConfusion(unittest.TestCase):
     def test_mair_1193_internal_npm_scope_is_pinned_to_github_packages(self):
         # The OpenAPI publishers pin the @<org> scope to GitHub Packages, so npm never resolves an
-        # internal package name from the public registry (dependency confusion).
+        # internal package name from the public registry (dependency confusion). Since MAIR-815
+        # they publish through actions/lib/openapi_package.py, whose npm config does it.
+        script = (ACTIONS / "lib" / "openapi_package.py").read_text()
+        self.assertIn(":registry=https://npm.pkg.github.com", script)
         for name in ("publish-openapi-rust", "publish-openapi-typescript"):
             text = (ACTIONS / "release" / name / "action.yml").read_text()
-            self.assertIn(":registry=https://npm.pkg.github.com", text, name)
+            self.assertIn("lib/openapi_package.py", text, name)
+            self.assertNotIn("npm publish", text, name)
 
     def test_mair_1193_no_untrusted_npm_registry(self):
         allowed = ("registry.npmjs.org", "npm.pkg.github.com")

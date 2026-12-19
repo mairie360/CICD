@@ -434,6 +434,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
+          skip_unchanged: "true"
 
       - name: Publish OpenAPI (BFFs)
         if: inputs.stack == 'bffs' && steps.promote_openapi.outputs.published != 'true'
@@ -444,6 +445,7 @@ jobs:
           version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
           spec_file: ${{ inputs.openapi_spec_path }}
+          skip_unchanged: "true"
 
 
   notify-cicd-failure:

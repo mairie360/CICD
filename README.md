@@ -491,6 +491,18 @@ In the main pipeline of the APIs the spec is generated once, by the `build` job 
 the image), and read by `gdpr_contract` and by the dev publication (`spec_file` input of
 `publish-openapi-rust`).
 
+An OpenAPI package is published only when its contract changes (MAIR-815). The package carries
+the spec the service exported, unchanged, as `@mairie360/<name>-openapi/openapi.json` (the fronts
+read it instead of rebuilding a document from the orval output), and `contractHash` in its
+`package.json`: the sha256 of the spec in canonical JSON together with the package format, the
+pinned orval version (`orval_version`, 8.54.0) and, for the APIs, their `orval.config.js`. The
+dev publication (`skip_unchanged: 'true'`) publishes nothing when the package of the `dev`
+dist-tag has the same hash, and `promote-openapi` publishes nothing when the package of `staging`
+/ `latest` has it: a release of a service whose contract did not change gives its consumers no
+version to bump. Such a commit has no package of its own; its promotion takes the newest package of
+the same stage at or below its version (the one its dev run kept). A changed contract, or another
+orval version, publishes a new version as before.
+
 Both runs take a lock per repo and target (`concurrency: promote-<repo>-<target>`, in the caller),
 and only run on `main`. A promotion creates no commit (the release journal
 is the body of the prod release; the `docs(release-journal): … [skip ci]` commits of
