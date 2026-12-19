@@ -142,6 +142,39 @@ const AI_PAGE = page(
   </main>`,
 );
 
+// MAIR-1374: data tables whose headers are associated (5.4 title, 5.7 headers), and the same
+// tables with each defect.
+const TABLES_GOOD = page(
+  "fr",
+  `<main><h1>Budget</h1>
+    <table><caption>Budget par service</caption>
+      <tr><td></td><th scope="col">2025</th><th scope="col">2026</th></tr>
+      <tr><th scope="row">Voirie</th><td>10</td><td>12</td></tr>
+    </table>
+    <p id="t2">Agents par site</p>
+    <table aria-labelledby="t2">
+      <tr><th id="site" scope="col">Site</th><th id="agents" scope="col">Agents</th></tr>
+      <tr><th id="nord" colspan="2">Nord</th></tr>
+      <tr><td headers="site nord">Mairie</td><td headers="agents nord">40</td></tr>
+    </table>
+  </main>`,
+);
+const TABLES_BAD = page(
+  "fr",
+  `<main><h1>Budget</h1>
+    <table><tr><td></td><th>2025</th></tr><tr><th>Voirie</th><td>10</td></tr><caption>Budget</caption></table>
+    <table aria-labelledby="missing"><tr><th scope="col">Site</th><th scope="col">Agents</th></tr>
+      <tr><td>Mairie</td><th scope="row">Sous-total</th></tr></table>
+  </main>`,
+);
+// MAIR-1374 (13.8): an animation that never stops, then the same one next to a pause button.
+const MOVING = (withControl) =>
+  page(
+    "fr",
+    `<main><h1>Actualités</h1><p class="ticker">Fermeture exceptionnelle lundi</p>${withControl ? "<button>Mettre en pause</button>" : ""}<p class="short">Bienvenue</p></main>`,
+    "<style>@keyframes slide{from{transform:translateX(0)}to{transform:translateX(40px)}} .ticker{animation:slide 2s linear infinite} .short{animation:slide 1s linear 1}</style>",
+  );
+
 let server;
 let browser;
 let criteria;
@@ -160,7 +193,7 @@ before(async () => {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(FORM);
       return;
     }
-    const body = { "/good": GOOD, "/bad": BAD, "/status": STATUS, "/modal": MODAL, "/ai": AI_PAGE, "/form": FORM, "/scrollers": SCROLLERS, "/marked": MARKED }[new URL(request.url, "http://x").pathname];
+    const body = { "/good": GOOD, "/bad": BAD, "/status": STATUS, "/modal": MODAL, "/ai": AI_PAGE, "/form": FORM, "/scrollers": SCROLLERS, "/marked": MARKED, "/tables-good": TABLES_GOOD, "/tables-bad": TABLES_BAD, "/moving": MOVING(false), "/moving-control": MOVING(true) }[new URL(request.url, "http://x").pathname];
     response.writeHead(body ? 200 : 404, { "content-type": "text/html; charset=utf-8" }).end(body ?? "");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -269,7 +302,8 @@ test("run.mjs writes the report and fails on undeclared criteria", { skip: !e2e 
   assert.match(report.states[0].fingerprint, /^[0-9a-f]{64}$/);
   assert.deepEqual(report.states[0].components, [], "MAIR-318: the lib components each state shows are kept in the report");
   // Both declared criteria have full coverage and pass on /good.
-  assert.deepEqual(report.rate, { validated: 2, invalidated: 0, to_review: 0, value: 100, min: 60, passed: true });
+  assert.deepEqual([report.rate.mode, report.rate.value, report.rate.passed], ["complete", 100, true]);
+  assert.deepEqual(report.ci_rate, { mode: "ci", validated: 2, invalidated: 0, to_review: 0, value: 100, min: 60, passed: true });
   assert.match(readFileSync(join(dir, "report", "summary.md"), "utf8"), /### Undeclared criteria/);
 });
 
@@ -319,18 +353,28 @@ async function runEngine(scopeYaml, env = {}) {
 
 test("the rate gate fails the run below the minimum", { skip: !e2e }, async () => {
   // On /bad: 1.1 fails (image without alt); 6.2, 8.3 and 8.5 pass with full coverage; 5.6 has a
-  // partial coverage and goes to review. CI rate = 3 / 4 = 75 %.
+  // partial coverage and goes to review. CI rate = 3 / 4 = 75 %. Without the AI (no key here), 5.6 has
+  // no verdict and is not approved: complete rate = 3 / 5 = 60 % (MAIR-1374).
   const scopeYaml = `version: 1\ntarget: ${target()}\ncriteria: ["1.1", "5.6", "6.2", "8.3", "8.5"]\nstates:\n  - id: bad\n    route: /bad\n`;
-  const passing = await runEngine(scopeYaml);
+  const noKey = { ANTHROPIC_API_KEY: "" };
+  const passing = await runEngine(scopeYaml, noKey);
   assert.equal(passing.code, 0);
-  assert.deepEqual(passing.report.rate, { validated: 3, invalidated: 1, to_review: 1, value: 75, min: 60, passed: true });
+  assert.deepEqual(passing.report.ci_rate, { mode: "ci", validated: 3, invalidated: 1, to_review: 1, value: 75, min: 60, passed: true });
   assert.deepEqual(
-    Object.fromEntries(passing.report.criteria.map((c) => [c.id, c.status])),
-    { "1.1": "invalidated", "5.6": "to_review", "6.2": "validated", "8.3": "validated", "8.5": "validated" },
+    [passing.report.rate.mode, passing.report.rate.value, passing.report.rate.to_review, passing.report.rate.passed],
+    ["complete", 60, 1, true],
   );
-  const failing = await runEngine(scopeYaml, { RGAA_MIN_RATE: "80" });
+  assert.deepEqual(
+    Object.fromEntries(passing.report.criteria.map((c) => [c.id, [c.status, c.decided_by]])),
+    { "1.1": ["invalidated", "ci"], "5.6": ["to_review", null], "6.2": ["validated", "ci"], "8.3": ["validated", "ci"], "8.5": ["validated", "ci"] },
+  );
+  assert.ok(passing.report.criteria.find((c) => c.id === "5.6").why, "a criterion the checks do not decide says why");
+  const failing = await runEngine(scopeYaml, { ...noKey, RGAA_MIN_RATE: "70" });
   assert.equal(failing.code, 3);
   assert.equal(failing.report.rate.passed, false);
+  const ci = await runEngine(scopeYaml, { ...noKey, RGAA_MIN_RATE: "70", RGAA_RATE: "ci" });
+  assert.equal(ci.code, 0, "RGAA_RATE=ci gates on the CI rate (75 %)");
+  assert.equal(ci.report.rate.mode, "ci");
 });
 
 test("extracts the elements of the AI criteria, with a screenshot for images", { skip: !e2e }, async () => {
@@ -369,4 +413,47 @@ test("MAIR-320: page-level criteria get one item per state, 3.1 with the page sc
   assert.match(page.markup, /^[0-9a-f]{64}$/);
   const again = await capture("/ai", declared, [], true);
   assert.deepEqual(again.aiItems.map((i) => i.fingerprint), aiItems.map((i) => i.fingerprint), "a page that did not change is never judged again");
+});
+
+test("MAIR-1374: 5.4 and 5.7 decide the association of titles and headers of data tables", { skip: !e2e }, async () => {
+  const good = await capture("/tables-good", ["5.4", "5.6", "5.7"]);
+  assert.deepEqual(failing(good, "5.4"), []);
+  assert.deepEqual(failing(good, "5.7"), [], "column, row and partial headers are associated");
+  const bad = await capture("/tables-bad", ["5.4", "5.6", "5.7"]);
+  assert.deepEqual(failing(bad, "5.4").map((f) => f.message), [
+    "the <caption> of a data table must be its first child",
+    "aria-labelledby of a data table references no element with text",
+  ]);
+  assert.deepEqual(failing(bad, "5.7").filter((f) => f.check === "scenario:header-association").map((f) => f.message), [
+    "header cell without a unique id, a scope nor a role rowheader / columnheader",
+    "header cell without a unique id, a scope nor a role rowheader / columnheader",
+    "header of part of the table only: no scope nor role rowheader / columnheader, use an id and headers",
+  ]);
+});
+
+test("MAIR-1374: 13.8 fails a never-ending animation and leaves one with a pause control to review", { skip: !e2e }, async () => {
+  const moving = await capture("/moving", ["13.8"]);
+  assert.deepEqual(failing(moving, "13.8").map((f) => [f.target, f.message]), [["body > main > p:nth-of-type(1)", "animation that never stops, with no way to pause it"]]);
+  const controlled = await capture("/moving-control", ["13.8"]);
+  assert.deepEqual(failing(controlled, "13.8"), []);
+  assert.equal(controlled.checks["scenario:moving-content"].review.length, 1);
+  const still = await capture("/good", ["13.8"]);
+  assert.deepEqual(still.checks["scenario:moving-content"], { failures: [], review: [] }, "the context keeps reducing motion afterwards");
+});
+
+test("MAIR-1374: the page review gets one item per remaining criterion, with the findings of the checks", { skip: !e2e }, async () => {
+  const declared = ["1.1", "1.3", "5.4", "6.2", "8.6", "10.6", "11.1", "11.13", "13.8"];
+  const { aiItems } = await capture("/ai", declared, [], true);
+  const review = aiItems.filter((i) => i.kind === "review");
+  assert.deepEqual(review.map((i) => i.criterion), ["8.6", "10.6", "11.13"], "full criteria without findings and element kinds are left out");
+  const [first] = review;
+  assert.ok(review.every((i) => i.page === first.page), "the items share the snapshot of the state");
+  assert.match(first.page.aria, /heading "Projets" \[level=1\]/);
+  assert.equal(first.page.image_type, "image/jpeg");
+  assert.ok(first.page.image.length > 0);
+  assert.deepEqual(first.page.inventory.fields.map((f) => f.name), ["Date", "Service"]);
+  assert.equal(first.ask, criteria["8.6"].ask);
+  assert.ok(review.every((i) => /^[0-9a-f]{64}$/.test(i.fingerprint)));
+  const again = await capture("/ai", declared, [], true);
+  assert.deepEqual(again.aiItems.filter((i) => i.kind === "review").map((i) => i.fingerprint), review.map((i) => i.fingerprint), "an unchanged page keeps its verdicts");
 });

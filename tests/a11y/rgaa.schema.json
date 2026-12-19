@@ -194,6 +194,21 @@
       "items": {
         "$ref": "#/$defs/state"
       }
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Lib only (MAIR-1374): exported components that render no element of their own, so no data-m360-component marker can show them (portals, scroll buttons).",
+      "properties": {
+        "without_element": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Za-z0-9]*$"
+          }
+        }
+      }
     }
   },
   "$defs": {

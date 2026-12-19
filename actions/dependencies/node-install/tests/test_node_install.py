@@ -47,7 +47,9 @@ class SingleFrontBuildTest(unittest.TestCase):
 
     def test_release_dev_waits_for_every_check_but_not_the_build(self):
         needs = re.search(r'needs: \[([^\]]*)\]', job(self.text, 'release-dev')).group(1)
-        self.assertEqual({n.strip() for n in needs.split(',')}, {'dev_version', 'lint', 'security_audit', 'security_sast', 'test', 'contract_pins'})
+        # MAIR-1374: and the dev RGAA check (blocking only with rgaa_dev_gate enforce).
+        self.assertEqual({n.strip() for n in needs.split(',')},
+                         {'dev_version', 'lint', 'security_audit', 'security_sast', 'test', 'contract_pins', 'accessibility_dev'})
 
     def test_bff_build_job_stays_for_the_openapi_spec(self):
         text = (WORKFLOWS / 'BFFs-cicd.yml').read_text()

@@ -5,20 +5,30 @@ description: >
   `accessibility_test.sh` / `docker-compose-accessibility.yml` stack, whose `a11y` runner plays the
   states of `rgaa.yaml` with the engine of `cicd-repo/tests/a11y` and writes `rgaa-report/` (job
   summary + `rgaa-report` artifact); AI verdicts are kept between runs with actions/cache (MAIR-320). Fails when the scope files are missing, a state cannot be
-  reached, a criterion is undeclared or the rate is below `min_rate`. The caller checks out the front at the promoted commit and the full `mairie360/CICD`
+  reached, a criterion is undeclared or the rate is below `min_rate` (the complete rate of the checks
+  and AI verdicts since MAIR-1374). Also the dev check of frontend-cicd.yml, with an empty `image_ref`. The caller checks out the front at the promoted commit and the full `mairie360/CICD`
   into `cicd-repo/` first.
 
 inputs:
   image_ref:
-    description: "Front image to test (promote-prod passes <image>@<staging digest>)"
-    required: true
+    description: "Front image to test (promote-prod passes <image>@<staging digest>); empty: the front's accessibility_test.sh builds it from the checkout (the dev check of frontend-cicd.yml, MAIR-1374)"
+    required: false
+    default: ""
   github_token:
     description: "Token that can pull the stack's images from GHCR (and the npm packages of a local build)"
     required: true
   min_rate:
-    description: "Minimum rate (percent) of the automatically decided criteria (MAIR-319)"
+    description: "Minimum gating rate (percent): the complete rate of the checks and AI verdicts (MAIR-1374), or the CI rate with rate_mode ci (MAIR-319)"
     required: false
     default: "60"
+  rate_mode:
+    description: "`complete` (every applicable criterion, decided by the checks or the AI, MAIR-1374) or `ci` (the criteria the checks decide)"
+    required: false
+    default: "complete"
+  revision:
+    description: "Commit under test: an AI verdict found invalid at another commit is judged again (MAIR-1374); empty: the run's commit"
+    required: false
+    default: ""
   ai_model:
     description: "Claude model of the AI pre-audit (MAIR-320)"
     required: false
@@ -81,6 +91,10 @@ runs:
         IMAGE_REF: ${{ inputs.image_ref }}
         # The runner service forwards it to the engine (exit 3 below it, MAIR-319).
         RGAA_MIN_RATE: ${{ inputs.min_rate }}
+        # [NOUVEAU] MAIR-1374: the gate and the re-judging of invalid AI verdicts; the front's
+        # docker-compose-accessibility.yml forwards both to the runner.
+        RGAA_RATE: ${{ inputs.rate_mode }}
+        RGAA_REVISION: ${{ inputs.revision || github.sha }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
         ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic_workspace_id }}
         RGAA_AI_MODEL: ${{ inputs.ai_model }}

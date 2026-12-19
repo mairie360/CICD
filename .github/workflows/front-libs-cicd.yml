@@ -21,7 +21,13 @@ on:
         required: false
         type: number
         default: 60
-        description: "Minimum CI RGAA rate (percent) of the automatically decided criteria; below it the accessibility job fails (MAIR-319)"
+        description: "Minimum RGAA complete rate (percent): every applicable criterion, decided by the checks or the AI (MAIR-1374); below it the accessibility job fails (MAIR-319)"
+      # [NOUVEAU] MAIR-1374: every component the lib exports is shown by a story of rgaa.yaml.
+      rgaa_require_components:
+        required: false
+        type: boolean
+        default: false
+        description: "Fail the accessibility job when a component the lib exports is shown by no state of rgaa.yaml (data-m360-component markers)"
       rgaa_ai_model:
         required: false
         type: string
@@ -253,12 +259,14 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_REVIEW_API_KEY }}
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
           RGAA_AI_MODEL: ${{ inputs.rgaa_ai_model }}
+          # [NOUVEAU] MAIR-1374: an AI verdict found invalid at another commit is judged again.
+          RGAA_REVISION: ${{ github.sha }}
         run: |
           mkdir -p rgaa-report .rgaa-ai-cache
           docker network create rgaa
           docker run -d --name storybook --network rgaa -v "$PWD/storybook-static:/site:ro" \
             python:3-alpine python -m http.server 6006 --directory /site
-          docker run --rm --network rgaa --user "$(id -u):$(id -g)" -e RGAA_MIN_RATE -e ANTHROPIC_API_KEY -e ANTHROPIC_WORKSPACE_ID -e RGAA_AI_MODEL \
+          docker run --rm --network rgaa --user "$(id -u):$(id -g)" -e RGAA_MIN_RATE -e ANTHROPIC_API_KEY -e ANTHROPIC_WORKSPACE_ID -e RGAA_AI_MODEL -e RGAA_REVISION \
             -v "$PWD/.rgaa-ai-cache:/ai-cache" \
             -v "$PWD/cicd-repo/tests/a11y:/engine:ro" \
             -v "$PWD/rgaa.yaml:/scope/rgaa.yaml:ro" \
@@ -271,6 +279,16 @@ jobs:
         with:
           path: .rgaa-ai-cache
           key: rgaa-ai-${{ github.repository }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # [NOUVEAU] MAIR-1374: the exported components each shown by a story (report only unless
+      # rgaa_require_components); runs before the summary, which it completes.
+      - name: Exported component coverage
+        if: always() && hashFiles('rgaa-report/report.json') != ''
+        env:
+          REQUIRE: ${{ inputs.rgaa_require_components }}
+        run: |
+          if [ "$REQUIRE" = "true" ]; then set -- --require; fi
+          node cicd-repo/tests/a11y/components.mjs --lib src rgaa-report "$@"
 
       - name: Job summary
         if: always()

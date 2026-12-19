@@ -1,6 +1,8 @@
-// AI pre-audit of the relevance criteria (MAIR-320). Claude judges the extracted elements whose
-// fingerprint has no cached verdict; the verdicts never change the gating rate: they produce
-// proposals and an estimated rate for the RGAA reviewer (MAIR-298).
+// AI part of the RGAA rate (MAIR-320, MAIR-1374). Claude judges the extracted elements, and the page
+// review judges every other criterion the checks do not decide, one request per page. Verdicts are
+// cached by fingerprint: only new or changed elements are sent, plus the elements found invalid at
+// another revision of the code (RGAA_REVISION). The verdicts per criterion enter the complete rate
+// (rate.mjs): only `valid` approves a criterion.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
@@ -114,6 +116,35 @@ title), is that alternative relevant, i.e. does it convey the meaning of the sym
 an explicit alternative are "valid" here: whether they need one is judged by criterion 13.5.`,
 };
 
+// The page review (MAIR-1374): every remaining criterion of one page in one request.
+export const REVIEW_PROMPT = `You assist the RGAA 4.1.2 accessibility reviewer of Mairie 360, a French municipal web platform.
+You receive ONE page of the interface (or one component story) and a list of RGAA criteria, and judge
+the page for each criterion separately. The page is given as JSON: its title, its ARIA snapshot (the text,
+roles, names and states assistive technologies get; it may be truncated), short inventories (form
+fields, links to documents, frames, media, tables, language changes), and a screenshot of its top part.
+Each criterion comes with its question and, when the automated checks left items to review on this
+page, the "findings" to take into account. Judge only from what is given; do not assume anything that
+is not given. For each criterion answer:
+- "valid" when the page complies;
+- "invalid" when it clearly does not: name the element at fault;
+- "not_applicable" when the page has no content the criterion is about (no media for a media
+  criterion, no form for a form criterion, no table for a table criterion);
+- "uncertain" when what is given is not enough to decide (behaviour you cannot observe in a still
+  capture, content cut from the snapshot).
+The interface is in French. Write each reason in French, in one or two short sentences of at most 35
+words in all, naming what is wrong or what makes the page compliant. Return exactly one verdict per
+criterion id.`;
+
+const ReviewVerdicts = z.object({
+  verdicts: z.array(
+    z.object({
+      criterion: z.string(),
+      verdict: z.enum(["valid", "invalid", "uncertain", "not_applicable"]),
+      reason: z.string(),
+    }),
+  ),
+});
+
 const Verdicts = z.object({
   verdicts: z.array(
     z.object({
@@ -132,6 +163,8 @@ export function aiSettings(env = process.env) {
     reason: disabled ? "disabled by RGAA_AI=off" : env.ANTHROPIC_API_KEY ? null : "no ANTHROPIC_API_KEY",
     model: (env.RGAA_AI_MODEL ?? "").trim() || DEFAULT_MODEL,
     cache,
+    // Commit of the code under test: an invalid verdict judged at another revision is judged again.
+    revision: (env.RGAA_REVISION ?? "").trim(),
   };
 }
 
@@ -156,7 +189,7 @@ export function saveCache(file, cache) {
 // a cached verdict must not depend on the neighbours of the first occurrence, and nearby controls
 // misled the model ("Effacer" judged against the "Exporter CSV" next to it).
 function describe(item, id) {
-  const { fingerprint, target, index, image, image_type, markup, state, kind, criterion, ...fields } = item;
+  const { fingerprint, target, index, image, image_type, markup, state, kind, criterion, page, ...fields } = item;
   if (CONTEXT_FREE.has(criterion)) delete fields.context;
   return { id, ...fields };
 }
@@ -181,6 +214,57 @@ function requestFor(model, criterion, batch) {
     messages: [{ role: "user", content }],
     ...(FALLBACK_MODELS.has(model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
   };
+}
+
+// One page, every criterion of it still to judge.
+function reviewRequestFor(model, page, items) {
+  const payload = {
+    page: { title: page.title, truncated: page.truncated, aria: page.aria, ...page.inventory },
+    criteria: items.map((item) => ({ id: item.criterion, question: item.ask, ...(item.findings.length ? { findings: item.findings } : {}) })),
+  };
+  const content = [{ type: "text", text: JSON.stringify(payload) }];
+  if (page.image) {
+    content.push({ type: "text", text: "Screenshot of the page:" });
+    content.push({ type: "image", source: { type: "base64", media_type: page.image_type ?? "image/jpeg", data: page.image } });
+  }
+  return {
+    model,
+    max_tokens: 16000,
+    output_config: { effort: "low", format: betaZodOutputFormat(ReviewVerdicts) },
+    system: [{ type: "text", text: REVIEW_PROMPT, cache_control: { type: "ephemeral" } }],
+    messages: [{ role: "user", content }],
+    ...(FALLBACK_MODELS.has(model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
+  };
+}
+
+async function judgeReview(client, model, batch, usage) {
+  const uncertain = (reason) => batch.map(({ id }) => ({ id, verdict: "uncertain", reason }));
+  try {
+    const response = await client.beta.messages.parse(reviewRequestFor(model, batch[0].item.page, batch.map(({ item }) => item)));
+    addUsage(usage, response.usage, model);
+    if (response.stop_reason === "refusal") return uncertain(`refus du modèle (${response.stop_details?.category ?? "sans catégorie"})`);
+    if (response.stop_reason === "max_tokens") return uncertain("réponse du modèle tronquée");
+    const byCriterion = new Map((response.parsed_output?.verdicts ?? []).map((v) => [v.criterion, v]));
+    return batch.map(({ id, item }) => {
+      const v = byCriterion.get(item.criterion);
+      return v ? { id, verdict: v.verdict, reason: v.reason } : { id, verdict: "uncertain", reason: "pas de verdict renvoyé pour ce critère" };
+    });
+  } catch (error) {
+    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) throw error;
+    if (error instanceof Anthropic.APIError) {
+      usage.errors = (usage.errors ?? 0) + 1;
+      usage.last_error = `${error.status ?? "network"}: ${error.error?.error?.message ?? error.message}`.slice(0, 300);
+      return uncertain(`erreur de l'API (${error.status ?? "réseau"})`);
+    }
+    throw error;
+  }
+}
+
+// A cached verdict is reused, unless it is invalid and was judged at another revision of the code
+// (a false negative must not stick for ever); a run on the same revision makes no request.
+export function needsJudging(cached, revision) {
+  if (!cached) return true;
+  return cached.verdict === "invalid" && Boolean(revision) && cached.revision !== revision;
 }
 
 function addUsage(total, usage, model) {
@@ -224,12 +308,22 @@ async function judgeBatch(client, model, criterion, batch, usage) {
 
 // `items`: extracted items, possibly repeated across states. Returns verdicts by fingerprint and the
 // run statistics; the cache object is updated in place.
-export async function judge(items, { client, model, cache }) {
+export async function judge(items, { client, model, cache, revision = "" }) {
   const unique = new Map();
   for (const item of items) if (!unique.has(item.fingerprint)) unique.set(item.fingerprint, item);
-  const todo = [...unique.values()].filter((item) => !cache.verdicts[item.fingerprint]);
+  const todo = [...unique.values()].filter((item) => needsJudging(cache.verdicts[item.fingerprint], revision));
 
   const batches = [];
+  // Page review: one request per page (by digest: two states rendering the same page share it).
+  const pages = new Map();
+  for (const item of todo.filter((i) => i.kind === "review")) {
+    const list = pages.get(item.page.digest) ?? [];
+    list.push(item);
+    pages.set(item.page.digest, list);
+  }
+  for (const list of pages.values()) {
+    batches.push({ review: true, batch: list.map((item, k) => ({ id: `c${k + 1}`, item })) });
+  }
   for (const criterion of Object.keys(PROMPTS)) {
     // Similar elements in the same batch: they get consistent verdicts.
     const list = todo
@@ -245,14 +339,20 @@ export async function judge(items, { client, model, cache }) {
   let next = 0;
   const worker = async () => {
     while (next < batches.length) {
-      const { criterion, batch } = batches[next];
+      const { criterion, batch, review } = batches[next];
       next += 1;
-      const verdicts = await judgeBatch(client, model, criterion, batch, usage);
+      const verdicts = review ? await judgeReview(client, model, batch, usage) : await judgeBatch(client, model, criterion, batch, usage);
       verdicts.forEach((verdict, k) => {
         const { item } = batch[k];
         // Uncertain answers caused by an error are not cached: they are retried at the next run.
         if (/^(erreur|refus|réponse du modèle tronquée)/.test(verdict.reason)) return;
-        cache.verdicts[item.fingerprint] = { verdict: verdict.verdict, reason: verdict.reason, model, criterion };
+        cache.verdicts[item.fingerprint] = {
+          verdict: verdict.verdict,
+          reason: verdict.reason,
+          model,
+          criterion: item.criterion,
+          ...(revision ? { revision } : {}),
+        };
       });
       batch.forEach(({ item }, k) => (item.verdict = verdicts[k]));
     }
@@ -274,24 +374,36 @@ export async function judge(items, { client, model, cache }) {
   };
 }
 
-// Per declared AI criterion: the proposal for the reviewer. Any invalid element invalidates the
-// criterion; it is proposed as validated only when every element is valid.
+// Per AI criterion: its verdict. Any invalid element (or page) invalidates the criterion; it is
+// validated only when every element is valid (pages with nothing to judge left out); not applicable
+// when every page says so. `uncertain` lists why, like `invalid`: both count as not approved.
 export function proposals(items, verdicts) {
   const out = {};
   for (const item of items) {
     const verdict = verdicts[item.fingerprint];
     if (!verdict) continue;
-    const entry = (out[item.criterion] ??= { elements: 0, valid: 0, invalid: [], uncertain: 0, seen: new Set() });
+    const entry = (out[item.criterion] ??= { elements: 0, valid: 0, invalid: [], uncertain: 0, uncertain_reasons: [], not_applicable: 0, seen: new Set() });
     if (entry.seen.has(item.fingerprint)) continue;
     entry.seen.add(item.fingerprint);
     entry.elements += 1;
+    const found = { state: item.state, target: item.target, html: item.html, name: item.name, reason: verdict.reason };
     if (verdict.verdict === "valid") entry.valid += 1;
-    else if (verdict.verdict === "uncertain") entry.uncertain += 1;
-    else entry.invalid.push({ state: item.state, target: item.target, html: item.html, name: item.name, reason: verdict.reason });
+    else if (verdict.verdict === "not_applicable") entry.not_applicable += 1;
+    else if (verdict.verdict === "uncertain") {
+      entry.uncertain += 1;
+      if (entry.uncertain_reasons.length < 20) entry.uncertain_reasons.push(found);
+    } else entry.invalid.push(found);
   }
   for (const entry of Object.values(out)) {
     delete entry.seen;
-    entry.proposal = entry.invalid.length > 0 ? "invalidated" : entry.uncertain === 0 ? "validated" : "uncertain";
+    entry.proposal =
+      entry.invalid.length > 0
+        ? "invalidated"
+        : entry.uncertain > 0
+          ? "uncertain"
+          : entry.valid > 0
+            ? "validated"
+            : "not_applicable";
   }
   return out;
 }
@@ -312,19 +424,6 @@ export function elements(items, verdicts) {
       verdict: verdicts[fingerprint].verdict,
       reason: verdicts[fingerprint].reason,
     }));
-}
-
-// Estimated rate: the decided criteria, plus the AI proposals on the criteria left to review.
-export function estimatedRate(criteria, ai) {
-  let validated = 0;
-  let invalidated = 0;
-  for (const c of criteria) {
-    const status = c.status === "to_review" ? ai[c.id]?.proposal : c.status;
-    if (status === "validated") validated += 1;
-    if (status === "invalidated") invalidated += 1;
-  }
-  const decided = validated + invalidated;
-  return { validated, invalidated, value: decided === 0 ? null : Math.round((validated / decided) * 1000) / 10 };
 }
 
 // ANTHROPIC_WORKSPACE_ID: needed when the API key is not scoped to a workspace (the API then

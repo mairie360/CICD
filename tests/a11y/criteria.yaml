@@ -9,6 +9,12 @@
 #           partial - a failing check invalidates the criterion, a pass still needs a review;
 #           none    - no automated check, always reviewed.
 # A semi or manual criterion moves to `coverage: full` once its checks cover its checklist.
+# why:      (not full) what the checks cannot decide, and why (MAIR-1374).
+# ai:       (not full) how the AI judges the criterion: an element kind of extract.mjs (image, link,
+#           field, button, cryptic, page, controls, headings, labels) or `review`, the page review that
+#           judges every remaining criterion of a state in one request with its ARIA snapshot, a
+#           screenshot and the deterministic findings (ai.mjs).
+# ask:      (ai: review) the question the page review asks for the criterion.
 criteria:
   "1.1":
     topic: images
@@ -20,41 +26,64 @@ criteria:
     level: semi
     coverage: partial
     checks: [scenario:decorative-svg, axe:presentation-role-conflict]
+    why: "Whether an image is decorative depends on what it conveys in its context; the checks only see how it is hidden."
+    ai: review
+    ask: "Is each decorative image (empty alt, aria-hidden, CSS background, svg without name) really decorative, and is each image that conveys information NOT hidden from assistive technologies?"
   "1.3":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "The relevance of a text alternative is a judgement of its meaning."
+    ai: image
   "1.4":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "Telling a CAPTCHA or test image from another image, and judging its alternative, is a judgement."
+    ai: review
+    ask: "For each CAPTCHA or test image, does its text alternative identify its nature and purpose? Not applicable when the page has none."
   "1.5":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "Whether another CAPTCHA mode exists can only be judged from the page."
+    ai: review
+    ask: "For each CAPTCHA, is there another access solution (another kind of CAPTCHA or a way to proceed without it)? Not applicable when the page has none."
   "1.6":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "Whether an informative image needs a detailed description (chart, map, diagram) is a judgement."
+    ai: review
+    ask: "Does each informative image that needs it (chart, diagram, map, complex illustration) have a detailed description (adjacent text, linked page, aria-describedby)?"
   "1.7":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "The relevance of a detailed description is a judgement."
+    ai: review
+    ask: "For each informative image with a detailed description, is the description relevant (it conveys the information of the image)? Not applicable when none has one."
   "1.8":
     topic: images
     level: manual
     coverage: none
     checks: []
+    why: "Telling a text image from a picture needs reading the image."
+    ai: review
+    ask: "Is each image of text that conveys information replaced by styled text where possible (logos excepted)? Judge from the screenshot."
   "1.9":
     topic: images
     level: semi
     coverage: partial
     checks: [scenario:figure-caption]
+    why: "The checks see the caption markup only; whether an image has a visible caption is judged on the render."
+    ai: review
+    ask: "For each image that has a visible caption, is the caption correctly associated with the image (figure, figcaption, role and aria-label)?"
   "2.1":
     topic: frames
     level: auto
@@ -65,11 +94,16 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "The relevance of a frame title is a judgement."
+    ai: review
+    ask: "For each frame (iframe), is its title relevant (it says what the frame contains)? Not applicable when the page has none."
   "3.1":
     topic: colours
     level: manual
     coverage: none
     checks: []
+    why: "Whether colour carries information alone is judged on the render."
+    ai: page
   "3.2":
     topic: colours
     level: auto
@@ -80,116 +114,178 @@ criteria:
     level: semi
     coverage: none
     checks: []
+    why: "Which parts identify a component or a graphic, and the background they stand on, are not computable reliably (borders, icons, gradients, states)."
+    ai: review
+    ask: "Do the user interface components (field borders, checkboxes, switches, icons that act as buttons, focus indicators) and the meaningful parts of graphics have a contrast of at least 3:1 with their background? Judge from the screenshot; give the component at fault."
   "4.1":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Media alternatives (transcript, audio description) are judged on their content."
+    ai: review
+    ask: "Does each prerecorded time-based media (video, audio) have a text transcript or an audio description where needed? Not applicable when the page has none."
   "4.2":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a media alternative is a judgement."
+    ai: review
+    ask: "For each time-based media with a transcript or audio description, is the alternative relevant? Not applicable when the page has none."
   "4.3":
     topic: multimedia
     level: manual
     coverage: partial
     checks: [axe:video-caption]
+    why: "The check sees whether a caption track exists, not whether captions are synchronized."
+    ai: review
+    ask: "Does each prerecorded synchronized media (video with sound) have synchronized captions where needed? Not applicable when the page has none."
   "4.4":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of captions is a judgement."
+    ai: review
+    ask: "For each media with captions, are the captions relevant? Not applicable when the page has none."
   "4.5":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Audio description needs are judged on the media content."
+    ai: review
+    ask: "Does each prerecorded time-based media have a synchronized audio description where needed? Not applicable when the page has none."
   "4.6":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of an audio description is a judgement."
+    ai: review
+    ask: "For each media with an audio description, is it relevant? Not applicable when the page has none."
   "4.7":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Identifying a media from its surrounding text is a judgement."
+    ai: review
+    ask: "Is each time-based media clearly identifiable (a nearby text or title names it)? Not applicable when the page has none."
   "4.8":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Whether a non-time-based media (animation, game, map) needs an alternative is a judgement."
+    ai: review
+    ask: "Does each non-time-based media (canvas, interactive map, embedded animation or game) have an alternative where needed? Not applicable when the page has none."
   "4.9":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of that alternative is a judgement."
+    ai: review
+    ask: "For each non-time-based media with an alternative, is the alternative relevant? Not applicable when the page has none."
   "4.10":
     topic: multimedia
     level: semi
     coverage: partial
     checks: [axe:no-autoplay-audio]
+    why: "Sound started from a script, outside an autoplay attribute, is not observable."
+    ai: review
+    ask: "Can each sound that starts automatically be stopped by the user? Not applicable when the page has none."
   "4.11":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Whether each media control works with the keyboard and pointer is a judgement of its player."
+    ai: review
+    ask: "Can each time-based media be controlled with the keyboard and any pointing device (play, pause, volume, captions)? Not applicable when the page has none."
   "4.12":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Same judgement for non-time-based media."
+    ai: review
+    ask: "Can each non-time-based media be controlled with the keyboard and any pointing device? Not applicable when the page has none."
   "4.13":
     topic: multimedia
     level: manual
     coverage: none
     checks: []
+    why: "Compatibility of a player with assistive technologies is a judgement."
+    ai: review
+    ask: "Is each media and its controls compatible with assistive technologies (named controls, states exposed)? Not applicable when the page has none."
   "5.1":
     topic: tables
     level: manual
     coverage: none
     checks: []
+    why: "Whether a table is complex enough to need a summary is a judgement."
+    ai: review
+    ask: "Does each complex data table (several header levels, merged cells) have a summary? Not applicable when there is none."
   "5.2":
     topic: tables
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a summary is a judgement."
+    ai: review
+    ask: "For each complex data table with a summary, is the summary relevant? Not applicable when there is none."
   "5.3":
     topic: tables
     level: manual
     coverage: none
     checks: []
+    why: "Whether a linearized layout table stays understandable is a judgement."
+    ai: review
+    ask: "Does each layout table remain understandable once linearized (cell order follows the reading order)? Not applicable when there is none."
   "5.4":
     topic: tables
     level: semi
-    coverage: partial
+    coverage: full
     checks: [scenario:table-title]
   "5.5":
     topic: tables
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a table title is a judgement."
+    ai: review
+    ask: "For each data table with a title, is the title relevant (it says what the table contains)? Not applicable when there is none."
   "5.6":
     topic: tables
     level: semi
     coverage: partial
     checks: [axe:th-has-data-cells, axe:td-has-header]
+    why: "Which cells head others is a judgement of the data."
+    ai: review
+    ask: "For each data table, is every row and column header declared as a header cell (th, role columnheader / rowheader), and no data cell declared as a header? Not applicable when there is none."
   "5.7":
     topic: tables
     level: semi
-    coverage: partial
-    checks: [axe:td-headers-attr, axe:scope-attr-valid]
+    coverage: full
+    checks: [axe:td-headers-attr, axe:scope-attr-valid, scenario:header-association]
   "5.8":
     topic: tables
     level: semi
     coverage: partial
     checks: [scenario:layout-table]
+    why: "Whether a table is used for layout is a judgement; the check only looks at tables marked presentation."
+    ai: review
+    ask: "Does each layout table avoid data table markup (caption, th, scope, headers, summary)? Is any table used only for layout marked role=presentation? Not applicable when there is none."
   "6.1":
     topic: links
     level: manual
     coverage: none
     checks: []
+    why: "Whether a link is explicit is a judgement of its name and context."
+    ai: link
   "6.2":
     topic: links
     level: auto
@@ -200,26 +296,40 @@ criteria:
     level: semi
     coverage: partial
     checks: [scenario:modal-focus, axe:aria-allowed-attr, axe:aria-required-attr, axe:aria-required-children, axe:aria-required-parent, axe:aria-roles, axe:aria-valid-attr, axe:aria-valid-attr-value, axe:aria-allowed-role, axe:aria-command-name, axe:aria-toggle-field-name, axe:aria-dialog-name, axe:aria-prohibited-attr, axe:nested-interactive]
+    why: "ARIA validity is checked; whether each scripted component follows its design pattern (states, roles, keyboard behaviour) is a judgement."
+    ai: review
+    ask: "Is each scripted component (menu, tabs, accordion, dialog, combobox, switch, tooltip, tree) compatible with assistive technologies: a role, an accessible name and its states and properties exposed and kept up to date, following its ARIA design pattern?"
   "7.2":
     topic: scripts
     level: manual
     coverage: none
     checks: []
+    why: "Whether a script alternative is relevant is a judgement."
+    ai: review
+    ask: "For each script that has an alternative, is the alternative relevant? When the content needs no alternative, answer valid."
   "7.3":
     topic: scripts
     level: semi
     coverage: partial
     checks: [axe:scrollable-region-focusable, scenario:keyboard]
+    why: "The Tab walk checks reachability; whether each control then works with the keyboard and its actions are reachable without a pointer is judged from the components."
+    ai: review
+    ask: "Is each scripted component controllable by the keyboard and any pointing device (focusable, activated with Enter / Space / arrows as its pattern expects, no action reachable only by mouse such as drag, hover or double click without equivalent)?"
   "7.4":
     topic: scripts
     level: manual
     coverage: none
     checks: []
+    why: "Whether a change of context is warned is a judgement."
+    ai: controls
   "7.5":
     topic: scripts
     level: semi
     coverage: partial
     checks: [scenario:status-messages]
+    why: "Text appearing outside live regions may or may not be a status message."
+    ai: review
+    ask: "Is each status message (result of an action, number of results, progress, confirmation, error summary) correctly rendered by assistive technologies (role status, alert, log or an aria-live region present before the message)? Use the deterministic findings given."
   "8.1":
     topic: mandatory-elements
     level: auto
@@ -230,6 +340,9 @@ criteria:
     level: auto
     coverage: partial
     checks: [scenario:duplicate-ids, axe:duplicate-id-aria, axe:list, axe:listitem]
+    why: "The runner has no full HTML validator; duplicate ids and list structure are checked."
+    ai: review
+    ask: "Is the source code valid for its document type (element nesting, required children, attribute values, ARIA attribute values)? Judge from the ARIA snapshot and the deterministic findings given; answer uncertain rather than guess."
   "8.3":
     topic: mandatory-elements
     level: auto
@@ -250,36 +363,56 @@ criteria:
     level: semi
     coverage: partial
     checks: [scenario:page-title]
+    why: "A non-generic title can still be irrelevant to the page."
+    ai: review
+    ask: "Is the page title (document.title) relevant: it identifies the page content and the site, and differs between pages with different contents?"
   "8.7":
     topic: mandatory-elements
     level: manual
     coverage: none
     checks: []
+    why: "Whether a passage is in another language is a judgement of its text."
+    ai: review
+    ask: "Is each change of language in the content (words or passages in a language other than French, not common borrowings) indicated with a lang attribute?"
   "8.8":
     topic: mandatory-elements
     level: semi
     coverage: partial
     checks: [axe:valid-lang]
+    why: "Validity of language codes is checked; relevance is a judgement."
+    ai: review
+    ask: "For each change of language indicated by a lang attribute, is the language code relevant (it matches the language of the passage)? Not applicable when there is none."
   "8.9":
     topic: mandatory-elements
     level: manual
     coverage: none
     checks: []
+    why: "Telling semantic markup from markup used only for presentation is a judgement."
+    ai: review
+    ask: "Are the tags used for their meaning and not only for presentation (headings for titles, lists for lists, no empty paragraphs or br for spacing, no table for layout without role, no strong/em for styling)?"
   "8.10":
     topic: mandatory-elements
     level: manual
     coverage: none
     checks: []
+    why: "Changes of reading direction are judged on the text."
+    ai: review
+    ask: "Is each change of reading direction (right-to-left text) indicated with dir? Not applicable when there is none."
   "9.1":
     topic: structure
     level: semi
     coverage: partial
     checks: [axe:page-has-heading-one, axe:heading-order, axe:empty-heading]
+    why: "Heading presence and order are checked; relevance and completeness are a judgement."
+    ai: headings
   "9.2":
     topic: structure
     level: semi
     coverage: partial
     checks: [axe:landmark-one-main, axe:landmark-no-duplicate-main, axe:landmark-no-duplicate-banner, axe:landmark-no-duplicate-contentinfo, axe:landmark-main-is-top-level, axe:landmark-banner-is-top-level, axe:landmark-contentinfo-is-top-level, axe:landmark-complementary-is-top-level, axe:landmark-unique]
+    why: "Landmark rules are checked; whether each zone uses the right element is a judgement of the layout."
+    ai: review
+    ask: "Is the document structure coherent: header (banner), main navigation (nav), main content (main) and footer (contentinfo) are each marked with the appropriate element or landmark, and the main content is in main?"
   "9.3":
     topic: structure
     level: auto
@@ -290,6 +423,9 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "Whether a text is a quotation is a judgement."
+    ai: review
+    ask: "Is each quotation indicated with q or blockquote? Not applicable when there is none."
   "10.1":
     topic: presentation
     level: semi
@@ -300,66 +436,102 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "Whether content stays present without styles needs comparing what is content with what is decoration."
+    ai: review
+    ask: "Does visible content that carries information remain present when the style sheets are disabled (no information only in CSS backgrounds, pseudo-elements content or icon fonts without text)?"
   "10.3":
     topic: presentation
     level: manual
     coverage: none
     checks: []
+    why: "Whether the order without styles stays understandable is a judgement."
+    ai: review
+    ask: "Does the information remain understandable when the style sheets are disabled: does the DOM order (as in the ARIA snapshot) follow a logical reading order compared with the visual order?"
   "10.4":
     topic: presentation
     level: semi
     coverage: partial
     checks: [axe:meta-viewport, axe:meta-viewport-large, scenario:zoom-200]
+    why: "Clipped text is detected; overlapping or lost content at 200 % is judged on the render."
+    ai: review
+    ask: "Does the text remain readable when its size is doubled (no overlapping, no lost content or function)? Use the deterministic findings given; uncertain when they are not enough."
   "10.5":
     topic: presentation
     level: manual
     coverage: none
     checks: []
+    why: "Where text and background colours are declared is a matter of the CSS cascade the runner does not attribute reliably."
+    ai: review
+    ask: "Are the CSS declarations of foreground and background colours of the text used correctly (each element whose text colour is set also gets a background colour, or inherits a coherent one, so the text stays readable when user colours apply)? Answer uncertain when the screenshot does not let you decide."
   "10.6":
     topic: presentation
     level: semi
     coverage: partial
     checks: [axe:link-in-text-block]
+    why: "The check covers links in text blocks only; whether each link is visible from the text around it is judged on the render."
+    ai: review
+    ask: "Is each link whose nature is not obvious visible with respect to the surrounding text (underline or another indication than colour alone, or a contrast of 3:1 with the text)?"
   "10.7":
     topic: presentation
     level: semi
     coverage: partial
     checks: [scenario:focus-visible]
+    why: "The check sees that the style changes on focus, not whether the change is visible enough."
+    ai: review
+    ask: "Is the focus visible on each element that receives it (a clear outline or change, contrast of 3:1)? Use the deterministic findings given."
   "10.8":
     topic: presentation
     level: semi
     coverage: partial
     checks: [axe:aria-hidden-focus, axe:aria-hidden-body]
+    why: "Focusable hidden content is checked; whether hidden content is meant to be hidden is a judgement."
+    ai: review
+    ask: "Is the hidden content (aria-hidden, display none, visually hidden) meant to be ignored by assistive technologies, and is no content that should be read hidden from them?"
   "10.9":
     topic: presentation
     level: manual
     coverage: none
     checks: []
+    why: "Information given by shape, size or position is judged on the render."
+    ai: review
+    ask: "Is information never conveyed only by shape, size or position (e.g. \"the button on the right\", a status shown only by an icon shape)?"
   "10.10":
     topic: presentation
     level: manual
     coverage: none
     checks: []
+    why: "Same judgement for each implementation of such information."
+    ai: review
+    ask: "Where information is conveyed by shape, size or position, is it also conveyed by another means in every implementation?"
   "10.11":
     topic: presentation
     level: semi
-    coverage: partial
+    coverage: full
     checks: [scenario:reflow-320]
   "10.12":
     topic: presentation
     level: semi
     coverage: partial
     checks: [axe:avoid-inline-spacing, scenario:text-spacing]
+    why: "Clipped text is detected; overlap with the WCAG spacing is judged on the render."
+    ai: review
+    ask: "Do the content and functions remain available when the text spacing is increased (line height 1.5, paragraph spacing 2, letters 0.12, words 0.16)? Use the deterministic findings given."
   "10.13":
     topic: presentation
     level: manual
     coverage: partial
     checks: [scenario:hover-content]
+    why: "The hover scenario tests what appears on hover; content shown on focus or by scripts is judged."
+    ai: review
+    ask: "Is each additional content that appears on hover or focus (tooltips, popovers) controllable: dismissable without moving the pointer or focus, hoverable, and persistent until dismissed?"
   "10.14":
     topic: presentation
     level: manual
     coverage: none
     checks: []
+    why: "Whether content revealed by CSS is reachable by keyboard is judged from the components."
+    ai: review
+    ask: "Can each additional content that appears through CSS only (hover, focus-within) be made visible with the keyboard and any pointing device?"
   "11.1":
     topic: forms
     level: auto
@@ -370,91 +542,142 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a label is a judgement."
+    ai: field
   "11.3":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Consistency of labels across pages is a judgement."
+    ai: labels
   "11.4":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Proximity of a label and its field is judged on the render."
+    ai: review
+    ask: "In each form, is each label next to its field (immediately before for text fields, immediately after for checkboxes and radio buttons, visually close)?"
   "11.5":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Which fields are of the same nature is a judgement."
+    ai: review
+    ask: "In each form, are fields of the same nature grouped (fieldset or role group / radiogroup), e.g. a group of radio buttons or the parts of an address? Not applicable when there is no form."
   "11.6":
     topic: forms
     level: semi
     coverage: partial
     checks: [scenario:group-legend]
+    why: "The check sees groups without a legend; whether a group is needed is a judgement."
+    ai: review
+    ask: "In each form, does each group of fields of the same nature have a legend? Not applicable when there is no group."
   "11.7":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a legend is a judgement."
+    ai: review
+    ask: "In each form, is each group legend relevant? Not applicable when there is no group."
   "11.8":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Whether options call for groups is a judgement."
+    ai: review
+    ask: "In each form, are the options of each select grouped with optgroup when they are of different natures, and is each optgroup label relevant? Not applicable when there is no list of options."
   "11.9":
     topic: forms
     level: semi
     coverage: partial
     checks: [axe:button-name, axe:input-button-name, axe:label-content-name-mismatch]
+    why: "Button names are checked for presence; relevance is a judgement."
+    ai: button
   "11.10":
     topic: forms
     level: semi
     coverage: partial
     checks: [scenario:invalid-fields]
+    why: "aria-invalid messages are checked; whether required fields and formats are indicated before submission is a judgement."
+    ai: review
+    ask: "In each form, is input control used correctly: required fields indicated before submission (aria-required or required, and visibly), expected formats given, and errors announced and linked to their field?"
   "11.11":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Whether an error message suggests a correction is a judgement."
+    ai: review
+    ask: "In each form, does each error message, when possible, suggest how to correct the input (expected format, example, allowed values)? Not applicable when no error is shown."
   "11.12":
     topic: forms
     level: manual
     coverage: none
     checks: []
+    why: "Whether data are legal, financial or personal is a judgement."
+    ai: review
+    ask: "For each form that changes or deletes legal, financial or personal data, can the user modify, cancel or confirm the data before the final submission (or recover deleted data)? Not applicable when there is none."
   "11.13":
     topic: forms
     level: semi
     coverage: partial
     checks: [axe:autocomplete-valid]
+    why: "Valid autocomplete tokens are checked; which fields collect the user's own data is a judgement."
+    ai: review
+    ask: "Can the purpose of each field that collects the user's own data (name, e-mail, phone, address, birth date, password) be deduced for autofill: does it carry the matching autocomplete value?"
   "12.1":
     topic: navigation
     level: manual
     coverage: none
     checks: []
+    why: "The navigation systems of the whole site are judged from the set of pages."
+    ai: review
+    ask: "Does the site offer at least two navigation systems (main menu, site map, search engine) reachable from this page, unless the page is part of a process?"
   "12.2":
     topic: navigation
     level: manual
     coverage: none
     checks: []
+    why: "Consistency across pages is a judgement."
+    ai: review
+    ask: "Are the menu and the navigation bars at the same place and in the same order on this page as on the other pages of the site?"
   "12.3":
     topic: navigation
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of a site map is a judgement."
+    ai: review
+    ask: "Is the site map, if any, relevant (it lists the site's sections)? Not applicable when there is none."
   "12.4":
     topic: navigation
     level: manual
     coverage: none
     checks: []
+    why: "Reachability of the site map is a judgement of the layout."
+    ai: review
+    ask: "Can the site map, if any, be reached the same way from every page? Not applicable when there is none."
   "12.5":
     topic: navigation
     level: manual
     coverage: none
     checks: []
+    why: "Placement of a search engine is a judgement."
+    ai: review
+    ask: "Can the search engine, if any, be reached the same way (same place) from every page? Not applicable when there is none."
   "12.6":
     topic: navigation
     level: semi
     coverage: partial
     checks: [axe:region, axe:landmark-one-main]
+    why: "Landmark rules are checked; whether each repeated zone is identified is a judgement."
+    ai: review
+    ask: "Can the content regions grouped across pages (header, main navigation, main content, footer, search engine) be reached or skipped through landmarks or headings?"
   "12.7":
     topic: navigation
     level: semi
@@ -465,6 +688,9 @@ criteria:
     level: semi
     coverage: partial
     checks: [axe:tabindex, scenario:keyboard]
+    why: "The Tab walk records the order; whether it is coherent with the visual and logical order is a judgement."
+    ai: review
+    ask: "Is the tab order coherent (it follows the visual and logical order of the page, no positive tabindex jumping around)? Use the deterministic findings given."
   "12.9":
     topic: navigation
     level: semi
@@ -475,51 +701,76 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "Single-key shortcuts set by scripts are not observable from the page."
+    ai: review
+    ask: "Can each keyboard shortcut that uses a single key (letter, number, punctuation) be turned off, remapped or used only on focus? Answer valid when nothing shows such a shortcut."
   "12.11":
     topic: navigation
     level: manual
     coverage: partial
     checks: [scenario:hover-content]
+    why: "The hover scenario tests hover content; keyboard reachability of other additional content is judged."
+    ai: review
+    ask: "Can each additional content that appears on hover, focus or activation be reached with the keyboard?"
   "13.1":
     topic: consultation
     level: manual
     coverage: partial
     checks: [axe:meta-refresh, axe:meta-refresh-no-exceptions]
+    why: "Meta refresh is checked; time limits set by scripts (session expiry, redirects) are not observable in a capture."
+    ai: review
+    ask: "For each time limit (session expiry, automatic redirect or refresh), can the user stop, extend or turn it off? Answer valid when nothing shows a time limit."
   "13.2":
     topic: consultation
     level: semi
     coverage: partial
     checks: [scenario:new-window]
+    why: "Links opening a new window are checked; windows opened by scripts without a user action are judged."
+    ai: review
+    ask: "Is no new window opened without a user action, and does each link opening a new window say so? Use the deterministic findings given."
   "13.3":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Whether a downloadable document has an accessible version is judged from the links."
+    ai: review
+    ask: "Does each downloadable office document (PDF, Word, spreadsheet) have an accessible version where needed? Not applicable when there is none."
   "13.4":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of that version is a judgement."
+    ai: review
+    ask: "For each downloadable document with an accessible version, is that version relevant? Not applicable when there is none."
   "13.5":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Whether a symbol is cryptic is a judgement."
+    ai: cryptic
   "13.6":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Relevance of the alternative of a cryptic content is a judgement."
+    ai: cryptic
   "13.7":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Flashes are not seen in a still capture."
+    ai: review
+    ask: "Do sudden changes of brightness or flashes stay within the limits (at most 3 per second, small area)? Answer valid when nothing on the page flashes."
   "13.8":
     topic: consultation
     level: semi
-    coverage: partial
-    checks: [axe:blink, axe:marquee]
+    coverage: full
+    checks: [axe:blink, axe:marquee, scenario:moving-content]
   "13.9":
     topic: consultation
     level: semi
@@ -530,13 +781,22 @@ criteria:
     level: manual
     coverage: none
     checks: []
+    why: "Whether a feature needs a complex gesture is judged from the components."
+    ai: review
+    ask: "Can each feature driven by a complex gesture (multipoint or path: pinch, swipe, drag) also be done with a simple gesture (click, tap)? Answer valid when nothing uses such a gesture."
   "13.11":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Whether an action is cancellable on pointer up is judged from the components."
+    ai: review
+    ask: "Can each action triggered by a pointer be cancelled (triggered on release, abortable, or reversible), drag included? Answer valid when nothing triggers on pointer down."
   "13.12":
     topic: consultation
     level: manual
     coverage: none
     checks: []
+    why: "Motion-driven features are not observable in a browser capture."
+    ai: review
+    ask: "Can each feature triggered by moving the device or by a user's motion also be done through the interface, and can motion triggering be turned off? Answer valid when nothing uses motion."
