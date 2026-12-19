@@ -18,6 +18,27 @@ inputs:
   spec_file:
     required: true
     description: 'Chemin du contrat OpenAPI (JSON) exporté par le BFF'
+  # [NOUVEAU] MAIR-815: orval is pinned, its version is part of the contract hash.
+  orval_version:
+    required: false
+    default: "8.54.0"
+    description: "Exact orval version generating the client"
+  # [NOUVEAU] MAIR-815: publish nothing when the package of `dist_tag` holds the same contract.
+  skip_unchanged:
+    required: false
+    default: "false"
+    description: "'true': no new version when the contract (and the generator) did not change"
+
+outputs:
+  published:
+    description: "'true' when this run published a new version"
+    value: ${{ steps.decide.outputs.publish }}
+  version:
+    description: "Version carrying the contract: the new one, or the one kept when the contract did not change"
+    value: ${{ steps.decide.outputs.version }}
+  contract_hash:
+    description: "Hash of the contract (contractHash of the package)"
+    value: ${{ steps.decide.outputs.contract_hash }}
 
 runs:
   using: "composite"
@@ -27,24 +48,30 @@ runs:
       with:
         node-version: "24"
 
-    - shell: bash
+    # [NOUVEAU] MAIR-815: hash of the contract, compared with the package of the dist-tag.
+    - name: Compare the contract with the published one
+      id: decide
+      shell: bash
       env:
-        OWNER: ${{ github.repository_owner }}
         PACKAGE_NAME: ${{ inputs.package_name }}
         VERSION: ${{ inputs.version }}
         DIST_TAG: ${{ inputs.dist_tag }}
         SPEC_FILE: ${{ inputs.spec_file }}
+        ORVAL_VERSION: ${{ inputs.orval_version }}
+        GENERATOR_LABEL: publish-openapi-typescript
+        SKIP_UNCHANGED: ${{ inputs.skip_unchanged }}
         NODE_AUTH_TOKEN: ${{ inputs.token }}
+        SCRIPT: ${{ github.action_path }}/../../lib/openapi_package.py
+      run: python3 -I "$SCRIPT" decide
+
+    - name: Generate the client
+      if: steps.decide.outputs.publish == 'true'
+      shell: bash
+      env:
+        SPEC_FILE: ${{ inputs.spec_file }}
+        ORVAL_VERSION: ${{ inputs.orval_version }}
       run: |
         set -euo pipefail
-
-        ORG=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
-        SAFE_NAME=$(echo "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')
-
-        if [ ! -s "$SPEC_FILE" ]; then
-          echo "::error::Contrat OpenAPI introuvable ou vide : '$SPEC_FILE'"
-          exit 1
-        fi
         SPEC_PATH=$(realpath "$SPEC_FILE")
         OUT_DIR="$PWD/generated"
 
@@ -53,7 +80,7 @@ runs:
 
         # 2. Générer le client avec la même config orval que les APIs Rust
         #    (hors du repo pour ne pas entrer en conflit avec une config locale).
-        cat > "$RUNNER_TEMP/orval.config.cjs" <<EOF
+        cat > "$RUNNER_TEMP/orval.config.cjs" <<CONFIG
         module.exports = {
           mairie360: {
             input: "${SPEC_PATH}",
@@ -66,32 +93,22 @@ runs:
             },
           },
         };
-        EOF
-        npx -y orval --config "$RUNNER_TEMP/orval.config.cjs"
+        CONFIG
+        npx -y "orval@${ORVAL_VERSION}" --config "$RUNNER_TEMP/orval.config.cjs"
 
-        # 3. Créer le package.json directement DANS generated
-        cat > "$OUT_DIR/package.json" <<EOF
-        {
-          "name": "@${ORG}/${SAFE_NAME}-openapi",
-          "version": "${VERSION}",
-          "main": "./index.ts",
-          "types": "./index.ts",
-          "dependencies": {
-            "axios": "^1.0.0"
-          },
-          "publishConfig": {
-            "registry": "https://npm.pkg.github.com"
-          }
-        }
-        EOF
-
-        # 4. Configuration NPM locale au dossier de publication
-        #    (le token reste dans l'env, npm résout ${NODE_AUTH_TOKEN} au publish)
-        printf '%s\n' \
-          "@${ORG}:registry=https://npm.pkg.github.com" \
-          '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' \
-          > "$OUT_DIR/.npmrc"
-
-        # 5. Publication
-        cd "$OUT_DIR"
-        npm publish --access restricted --tag "$DIST_TAG"
+    # [CHANGEMENT] MAIR-815: package.json (with contractHash) and the spec itself (openapi.json)
+    # are written next to the orval output, then published.
+    - name: Publish the package
+      if: steps.decide.outputs.publish == 'true'
+      shell: bash
+      env:
+        PACKAGE_NAME: ${{ inputs.package_name }}
+        VERSION: ${{ inputs.version }}
+        DIST_TAG: ${{ inputs.dist_tag }}
+        SPEC_FILE: ${{ inputs.spec_file }}
+        ORVAL_VERSION: ${{ inputs.orval_version }}
+        GENERATOR_LABEL: publish-openapi-typescript
+        PACKAGE_DIR: generated
+        NODE_AUTH_TOKEN: ${{ inputs.token }}
+        SCRIPT: ${{ github.action_path }}/../../lib/openapi_package.py
+      run: python3 -I "$SCRIPT" publish

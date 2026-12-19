@@ -646,6 +646,7 @@ jobs:
           package_name: ${{ inputs.package_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.version.outputs.version }}
+          skip_unchanged: "true"
 
       - name: Publish OpenAPI (BFFs)
         if: inputs.stack == 'bffs' && steps.promote_openapi.outputs.published != 'true'
@@ -655,6 +656,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.version.outputs.version }}
           spec_file: ${{ inputs.openapi_spec_path }}
+          skip_unchanged: "true"
 
       # [NOUVEAU] MAIR-1270: the `-dev.N` / `-rc.N` tags of the released version, and of the lower
       # versions never released, go from GHCR when their image is this commit or one before it (a
