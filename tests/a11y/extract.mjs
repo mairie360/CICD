@@ -248,3 +248,102 @@ export async function extractItems(page, scope, stateId) {
       .map((e) => ({ ...e, criterion, state: stateId, fingerprint: itemFingerprint(criterion, e) })),
   );
 }
+
+// --- Page review (MAIR-1374) ------------------------------------------------------------------
+// Every applicable criterion that neither the checks nor an element kind above decides is judged
+// on the whole state: one snapshot per state (title, ARIA snapshot, screenshot, short inventories of
+// fields, links to documents, frames, media and tables), shared by one item per criterion. Taken
+// before the scenarios move the focus and the layout.
+const MAX_REVIEW_ARIA_CHARS = 20000;
+
+function inPageInventory() {
+  const { visible } = window.__rgaa;
+  const text = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+  // Text of a wrapping label without the controls it holds (a select would add every option).
+  const wrapped = (lbl) => {
+    if (!lbl) return "";
+    const copy = lbl.cloneNode(true);
+    copy.querySelectorAll("select, option, optgroup, input, textarea").forEach((n) => n.remove());
+    return text(copy.textContent);
+  };
+  const shown = (selector, max) => [...document.querySelectorAll(selector)].filter((el) => visible(el) || el.localName === "audio").slice(0, max);
+  const label = (el) =>
+    text(el.getAttribute("aria-label")) ||
+    text((el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ")) ||
+    (el.id ? text(document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent) : "") ||
+    wrapped(el.closest("label"));
+  return {
+    fields: shown('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), select, textarea, [role="textbox"], [role="combobox"]', 60).map((el) => ({
+      name: label(el).slice(0, 80),
+      type: el.getAttribute("type") ?? el.getAttribute("role") ?? el.localName,
+      autocomplete: el.getAttribute("autocomplete") ?? "",
+      required: el.required || el.getAttribute("aria-required") === "true",
+      invalid: el.getAttribute("aria-invalid") === "true",
+      in_group: Boolean(el.closest('fieldset, [role="group"], [role="radiogroup"]')),
+    })),
+    downloads: shown("a[href]", 400)
+      .filter((a) => /\.(pdf|docx?|xlsx?|odt|ods|odp|pptx?|csv|zip)(\?|#|$)/i.test(a.getAttribute("href")) || a.hasAttribute("download"))
+      .slice(0, 30)
+      .map((a) => ({ name: text(a.textContent || a.getAttribute("aria-label")).slice(0, 80), href: (a.getAttribute("href") ?? "").slice(0, 120) })),
+    frames: shown("iframe, frame", 20).map((f) => ({ title: text(f.getAttribute("title")), src: (f.getAttribute("src") ?? "").slice(0, 120) })),
+    media: shown("video, audio, canvas, object, embed", 20).map((m) => ({
+      tag: m.localName,
+      controls: m.hasAttribute("controls"),
+      autoplay: m.hasAttribute("autoplay"),
+      tracks: [...m.querySelectorAll("track")].map((t) => t.getAttribute("kind") ?? "subtitles"),
+    })),
+    tables: shown('table, [role="table"], [role="grid"]', 20).map((t) => ({
+      role: t.getAttribute("role") ?? "",
+      title: text(t.querySelector(":scope > caption")?.textContent || t.getAttribute("aria-label")).slice(0, 80),
+      rows: [...(t.rows ?? [])].slice(0, 3).map((r) => [...r.cells].slice(0, 8).map((c) => `${c.localName}${c.getAttribute("scope") ? `[scope=${c.getAttribute("scope")}]` : ""}: ${text(c.textContent).slice(0, 30)}`)),
+    })),
+    lang_changes: shown("[lang]", 400).filter((el) => el !== document.documentElement).slice(0, 20).map((el) => ({ lang: el.getAttribute("lang"), text: text(el.textContent).slice(0, 80) })),
+  };
+}
+
+export async function reviewSnapshot(page) {
+  const aria = await page.locator("body").ariaSnapshot();
+  const markup = await page.evaluate(() => window.__rgaa.normalizedHtml({ keepStyles: true }));
+  const size = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }));
+  const clip = { x: 0, y: 0, width: Math.max(1, size.width), height: Math.max(1, Math.min(size.height, MAX_PAGE_SHOT_HEIGHT)) };
+  const shot = await page.screenshot({ type: "jpeg", quality: 60, fullPage: true, clip }).catch(() => null);
+  return {
+    title: await page.title(),
+    aria: aria.slice(0, MAX_REVIEW_ARIA_CHARS),
+    truncated: aria.length > MAX_REVIEW_ARIA_CHARS || size.height > MAX_PAGE_SHOT_HEIGHT,
+    inventory: await page.evaluate(inPageInventory),
+    image: shot?.toString("base64"),
+    image_type: "image/jpeg",
+    // Never the pixels: the same markup with its styles and the same accessibility tree keep the verdicts.
+    digest: createHash("sha256").update(markup).update("\n--aria--\n").update(aria).digest("hex"),
+  };
+}
+
+// Criteria of the page review: declared, without an element kind, and either not decided by the
+// checks (coverage partial / none) or left with items to review by them on this state.
+export function reviewCriteria(scope, criteria, checks) {
+  return scope.criteria.filter((id) => {
+    const c = criteria[id];
+    if (c.ai && c.ai !== "review") return false;
+    if (c.coverage !== "full") return true;
+    return c.checks.some((check) => (checks[check]?.review ?? []).length > 0);
+  });
+}
+
+const FULL_ASK = (id, c) =>
+  `The automated checks of criterion ${id} (${c.topic}) left the findings given to review: judge whether they make the criterion fail on this page.`;
+
+// One item per review criterion; `findings` are the deterministic items to review of this state
+// (messages only, deduplicated): they are part of what the criterion is judged on.
+export function reviewItems(snapshot, { scope, criteria, checks, stateId }) {
+  return reviewCriteria(scope, criteria, checks).map((id, index) => {
+    const c = criteria[id];
+    const findings = [...new Set(c.checks.flatMap((check) => (checks[check]?.review ?? []).map((r) => `${r.message}${r.target ? ` (${r.target})` : ""}`)))].slice(0, 10);
+    const item = { kind: "review", index, target: "document", html: "", context: "", name: snapshot.title, ask: c.ask ?? FULL_ASK(id, c), findings };
+    const fingerprint = createHash("sha256")
+      .update(`${EXTRACTION_VERSION}|review|${id}|${item.ask}|${snapshot.digest}|${JSON.stringify(findings)}`)
+      .digest("hex");
+    // `page` is shared by every item of the state: one request judges them together.
+    return { ...item, criterion: id, state: stateId, page: snapshot, fingerprint };
+  });
+}

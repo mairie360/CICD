@@ -1440,9 +1440,11 @@ fronts:
     command: ["sh", "/engine/run.sh"]
     environment:
       RGAA_MIN_RATE: ${RGAA_MIN_RATE:-}   # set by the job from the rgaa_min_rate input
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # AI pre-audit (MAIR-320), optional
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # AI part of the complete rate (MAIR-320, MAIR-1374)
       ANTHROPIC_WORKSPACE_ID: ${ANTHROPIC_WORKSPACE_ID:-}
       RGAA_AI_MODEL: ${RGAA_AI_MODEL:-}
+      RGAA_RATE: ${RGAA_RATE:-}           # MAIR-1374: complete (default) or ci
+      RGAA_REVISION: ${RGAA_REVISION:-}   # MAIR-1374: commit under test, re-judges invalid verdicts
     volumes:
       - ./.rgaa-ai-cache:/ai-cache        # AI verdicts kept between runs by the job
       - ./cicd-repo/tests/a11y:/engine:ro
@@ -1522,7 +1524,9 @@ There are two kinds of checks. `axe:<rule>` runs axe-core 4.14, pinned, injected
 | --- | --- | --- |
 | `doctype`, `duplicate-ids`, `lang-fr`, `page-title` | 8.1, 8.2, 8.4, 8.6 | DOM checks: `<!doctype html>`, unique ids, `lang="fr…"`, a non-generic title |
 | `presentational-attrs`, `new-window`, `decorative-svg`, `figure-caption` | 10.1, 13.2, 1.2, 1.9 | presentational markup, `target="_blank"` without a warning, an unnamed svg that is not `aria-hidden`, a caption not repeated in `aria-label` |
-| `table-title`, `layout-table`, `group-legend`, `invalid-fields` | 5.4, 5.8, 11.6, 11.10 | a data table without a title, data markup in a layout table, a `fieldset` / group without a name, an `aria-invalid` field without a linked message |
+| `table-title`, `layout-table`, `group-legend`, `invalid-fields` | 5.4, 5.8, 11.6, 11.10 | a data table without a title (or a `<caption>` that is not its first child, an `aria-labelledby` pointing at no text), data markup in a layout table, a `fieldset` / group without a name, an `aria-invalid` field without a linked message |
+| `header-association` | 5.7 | each header cell of a data table: a header of a whole column or row has a unique id, a `scope` or a role `columnheader` / `rowheader`; a header of part of the table has a unique id, no `scope` nor role, and its data cells list it in `headers` (MAIR-1374) |
+| `moving-content` | 13.8 | an animation of a visible element that never stops or lasts more than 5 s and keeps moving with reduced motion (the context's setting), or an autoplaying video without controls, fails; one that only moves with motion allowed (it stops through the system setting), or next to a pause / stop control, goes to review, like images that may be animated. Loading indicators (spinners, skeletons, `role="status"` / `progressbar`, `aria-busy`) are left out (MAIR-1374) |
 | `reflow-320`, `zoom-200`, `text-spacing`, `orientation` | 10.11, 10.4, 10.12, 13.9 | horizontal scroll at 320×256 (outside scrollable containers), text cut by its box at 200 % or with the WCAG spacing, elements hidden or rotated under an `@media (orientation: …)` rule (a layout change at a width breakpoint is not a lock) |
 | `keyboard`, `modal-focus`, `focus-visible`, `skip-link` | 12.9, 7.3, 12.8, 7.1, 10.7, 12.7 | one Tab walk: focus cycling inside part of the page without ever getting out while other controls are never reached (trap), focus leaving the open modal dialog (7.1), no visible change on focus, first stop is not a skip link to an existing target |
 | `hover-content` | 10.13, 12.11 | hovers each control (40 at most). What appears must stay when the pointer moves onto it, close with Escape and also show on keyboard focus |
@@ -1568,6 +1572,67 @@ objects (`<ButtonPresets.save>`) are not resolved: import the preset component (
 instead. Run it by hand on a local report with
 `node cicd-repo/tests/a11y/components.mjs src rgaa-report`.
 
+## RGAA complete rate (MAIR-1374)
+
+Since MAIR-1374 the gate counts **every applicable criterion** (the 62 of the two fronts), not
+only the ones the checks decide. French version: [`docs/fr/taux-rgaa-complet.md`](docs/fr/taux-rgaa-complet.md).
+
+**Deterministic part.** A criterion whose checklist line is mechanical has `coverage: full` and its
+checks decide it (18 of the 106: 5.4, 5.7, 10.11 and 13.8 joined them). Every other criterion carries
+in `tests/a11y/criteria.yaml` a `why` (what the checks cannot decide, and why) and an `ai` mode.
+
+**AI part.** Each criterion the checks do not decide gets an AI verdict with its explanation:
+- the element kinds of MAIR-320 (1.3, 6.1, 11.2, 11.9, 13.5, 13.6, 3.1, 7.4, 9.1, 11.3), below;
+- `ai: review`, the **page review**, for all the others: one request per page (by markup and ARIA
+  digest, so two states rendering the same page share it) judges every remaining criterion of that
+  page with its title, ARIA snapshot, a screenshot, short inventories (fields with their
+  `autocomplete`, links to documents, frames, media, tables, language changes) and, per criterion,
+  its question (`ask` in `criteria.yaml`) and the items the checks left to review on that page.
+  Answers: `valid`, `invalid` (naming the element at fault), `uncertain`, or `not_applicable` when
+  the page has nothing the criterion is about. A `full` criterion whose checks left items to review
+  (axe "incomplete") is judged the same way on those items.
+
+Verdicts are indexed by the fingerprint of the element or of the page (`EXTRACTION_VERSION`, the
+criterion, its question, the page digest and the findings). Only new or changed elements are
+judged, plus the elements found `invalid` at another commit (`RGAA_REVISION`, the commit under test;
+the verdict records the commit it was judged at). A run on the same commit makes no request.
+
+**Final status.** A failed check invalidates the criterion. Otherwise the checks validate it
+(coverage full, nothing to review), or the AI decides: one `invalid` element or page invalidates
+it, all `valid` validates it, `uncertain` leaves it **not approved** (`to_review`), all
+`not_applicable` (or nothing extracted for it on any state) makes it `not_applicable`. Without an
+AI verdict (no key, AI failed) a criterion is not approved.
+
+**Complete rate** = validated ÷ (validated + invalidated + not approved), rounded down to one decimal
+(`report.rate`, `mode: complete`, with `decided_by_ci`, `decided_by_ai`, `not_applicable`). It is the
+gate of the fronts (`rgaa` job of promote-prod.yml, `rgaa_min_rate`) and of `lib-components`
+(`front-libs-cicd.yml`). `RGAA_RATE=ci` (input `rate_mode: ci` of `rgaa-front`) gates on the CI rate
+instead; promote-prod does so only for a dry run without the AI key (nightly-gates.yml passes it on
+its AI day only). `report.ci_rate` keeps the CI rate, `report.complete_rate` the complete one.
+
+**Report** (`report.json` version 2). Each criterion has `status` (the gating one), `ci_status` (the
+checks alone), `decided_by` (`ci`, `ai` or `null`), `why` and `ai` (elements, valid, `invalid[]` and
+`uncertain_reasons[]` with their explanation). The summary has a deterministic part, an AI part, the
+list of every AI failure with its explanation, the uncertain verdicts and the failures of the checks.
+The release notes section (`actions/release/accessibility-section`) shows the complete rate and the
+explanation of each criterion the AI invalidated.
+
+**Before every dev release.** `frontend-cicd.yml` runs the engine on every main push, in the
+`accessibility_dev` job, before `release-dev`: the front's `accessibility_test.sh` builds the image
+of the commit (no `IMAGE_REF`), with the same AI verdict cache as the prod gate. Input
+`rgaa_dev_gate`: `report` (default: report and n8n alert, the release goes on), `enforce` (a failure
+blocks `release-dev`, once both fronts are above `rgaa_min_rate`) or `off`. The prod gate stays the
+one that blocks a release in report mode. The fronts pass `ANTHROPIC_REVIEW_API_KEY` (and
+`ANTHROPIC_WORKSPACE_ID`) to `frontend-cicd.yml` for it, and their `docker-compose-accessibility.yml`
+forwards `RGAA_RATE` and `RGAA_REVISION` to the runner.
+
+**Library.** `lib-components` is the base of both fronts: it gates at `rgaa_min_rate: 100`, and with
+`rgaa_require_components: true` the `accessibility_tests` job also fails when a component it exports
+(`src/index.ts[x]`, `src/entries/*.ts`) is shown by no story of its `rgaa.yaml`
+(`components.mjs --lib`, from the `data-m360-component` markers). Components that render no element
+of their own are listed under `components.without_element` of its `rgaa.yaml`. The gate of the fronts
+stays: only it sees the real assembly.
+
 ## RGAA rate gate (MAIR-319)
 
 Boolean and unweighted, like the official RGAA rate: a criterion is validated only if every check
@@ -1577,8 +1642,9 @@ passes on every element of every state. Each criterion of `report.json` gets a `
 - `to_review`: everything else (partial or no coverage, axe "incomplete", scenario error). These
   go to the RGAA reviewer in the n8n chain (MAIR-298) and are left out of the CI rate.
 
-**CI rate** = validated ÷ (validated + invalidated), rounded to one decimal, in `report.rate`
-(`validated`, `invalidated`, `to_review`, `value`, `min`, `passed`). Below `rgaa_min_rate`
+**CI rate** = validated ÷ (validated + invalidated), rounded to one decimal, in `report.ci_rate`
+(`validated`, `invalidated`, `to_review`, `value`, `min`, `passed`); it is `report.rate`, the gate,
+only with `RGAA_RATE=ci` (see "RGAA complete rate" above). Below `rgaa_min_rate`
 (input of `promote-prod.yml` and `front-libs-cicd.yml`, default **60**), the engine exits 3: the `rgaa` job of `promote-prod.yml` fails and the front is not
 promoted (for the lib, `accessibility_tests` fails and blocks `storybook` / `package`). With no criterion decided, `value` is
 `null` and the gate passes. Locally, `RGAA_MIN_RATE=<percent> ./accessibility_test.sh`.
@@ -1590,8 +1656,8 @@ full rate, once the reviewed criteria are in.
 
 Most criteria end up `to_review` because they are about relevance: is this `alt` right, is this
 link explicit. The engine extracts the elements those criteria judge, and Claude proposes a
-verdict for each one. The proposals **never change the gating rate**. They give the RGAA reviewer
-of the n8n chain (MAIR-298) a pre-filled answer and the report an **estimated rate**.
+verdict for each one. Since MAIR-1374 these verdicts **enter the complete rate** (see "RGAA complete
+rate" above), and the page review judges the criteria no element kind covers.
 
 | Criterion | Element sent (JSON, plus a screenshot for images) |
 | --- | --- |
@@ -1625,20 +1691,22 @@ The other elements go to Claude (`@anthropic-ai/sdk`), with these settings:
 API errors and refusals give `uncertain` and are not cached, so they are retried at the next run. When **every** request fails (key, workspace or model name), the pre-audit fails instead: a
 `::warning`, `ai.error` in the report and the summary, with the API message.
 
-**What a criterion gets.** One `invalid` element proposes `invalidated`. All elements `valid`
-proposes `validated`. Anything else is `uncertain`. The estimated rate counts these proposals for
-the criteria left `to_review`. Both appear in `report.json` (`ai`, with `ai.elements`: every judged element and its verdict, the input of the reviewer form, MAIR-298) and in the job summary, with the
-invalid elements, the model, the number of judged and cached elements, and the cost.
+**What a criterion gets.** One `invalid` element gives `invalidated`. All elements `valid` gives
+`validated`. Otherwise `uncertain` (not approved), or `not_applicable`. They appear in `report.json`
+(`criteria[].ai`, and `ai.elements`: every judged element and its verdict, the input of the reviewer
+form, MAIR-298) and in the job summary, with the invalid elements, the model, the number of judged
+and cached elements, and the cost.
 
-**Not done yet** (MAIR-320, waits for the n8n reviewer chain MAIR-298 / store MAIR-275): the
-agreement rate between the AI and the RGAA reviewer per criterion, and the versioned list of the
-criteria whose AI verdicts count in the gating rate. Until then no AI verdict reaches `report.rate`.
+**Not done yet** (waits for the n8n reviewer chain MAIR-298 / store MAIR-275): the agreement rate
+between the AI and the RGAA reviewer per criterion.
 
 **Settings.**
 
 | Setting | Value |
 | --- | --- |
-| Secret `ANTHROPIC_REVIEW_API_KEY` | optional; without it the pre-audit is skipped and the run is unchanged |
+| Secret `ANTHROPIC_REVIEW_API_KEY` | without it the AI part is skipped and the criteria it decides are not approved (complete rate) |
+| `RGAA_REVISION` | commit under test (the workflows set it): an invalid verdict judged at another commit is judged again |
+| `RGAA_RATE` | `complete` (default) or `ci`: the rate the gate uses |
 | Secret `ANTHROPIC_WORKSPACE_ID` | only when the key is not scoped to a workspace (the API otherwise answers 400 "must include the anthropic-workspace-id header"); sent as the `anthropic-workspace-id` header |
 | Input `rgaa_ai_model` (`RGAA_AI_MODEL`) | default `claude-sonnet-5-5` |
 | `RGAA_AI=off` | disables the pre-audit |

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_MIN_RATE, computeRate, criterionStatus, minRate } from "./rate.mjs";
+import { DEFAULT_MIN_RATE, computeCompleteRate, computeRate, criterionStatus, finalStatus, minRate, rateMode } from "./rate.mjs";
 
 const criterion = (coverage, failures = 0, review = 0) => ({
   coverage,
@@ -38,4 +38,44 @@ test("the threshold defaults to 60 % and can be overridden", () => {
   assert.equal(minRate({ RGAA_MIN_RATE: "75" }), 75);
   assert.throws(() => minRate({ RGAA_MIN_RATE: "120" }), /between 0 and 100/);
   assert.throws(() => minRate({ RGAA_MIN_RATE: "abc" }), /between 0 and 100/);
+});
+
+test("MAIR-1374: the checks decide first, then the AI; without a verdict a criterion is not approved", () => {
+  assert.deepEqual(finalStatus({ status: "invalidated" }, { proposal: "validated" }, true), { status: "invalidated", decided_by: "ci" });
+  assert.deepEqual(finalStatus({ status: "validated" }, undefined, false), { status: "validated", decided_by: "ci" });
+  assert.deepEqual(finalStatus({ status: "to_review" }, { proposal: "validated" }, true), { status: "validated", decided_by: "ai" });
+  assert.deepEqual(finalStatus({ status: "to_review" }, { proposal: "invalidated" }, true), { status: "invalidated", decided_by: "ai" });
+  assert.deepEqual(finalStatus({ status: "to_review" }, { proposal: "uncertain" }, true), { status: "to_review", decided_by: "ai" });
+  assert.deepEqual(finalStatus({ status: "to_review" }, { proposal: "not_applicable" }, true), { status: "not_applicable", decided_by: "ai" });
+  assert.deepEqual(finalStatus({ status: "to_review" }, undefined, true), { status: "not_applicable", decided_by: "ai" }, "nothing extracted on any state");
+  assert.deepEqual(finalStatus({ status: "to_review" }, undefined, false), { status: "to_review", decided_by: null });
+});
+
+test("MAIR-1374: the complete rate counts every applicable criterion, only validated approves", () => {
+  const c = (status, decided_by) => ({ status, decided_by });
+  const rate = computeCompleteRate(
+    [c("validated", "ci"), c("validated", "ai"), c("invalidated", "ai"), c("to_review", "ai"), c("to_review", null), c("not_applicable", "ai")],
+    100,
+  );
+  assert.deepEqual(rate, {
+    mode: "complete",
+    validated: 2,
+    invalidated: 1,
+    to_review: 2,
+    not_applicable: 1,
+    decided_by_ci: 1,
+    decided_by_ai: 3,
+    value: 40,
+    min: 100,
+    passed: false,
+  });
+  assert.equal(computeCompleteRate([c("validated", "ci"), c("validated", "ai"), c("to_review", "ai")], 66.6).value, 66.6, "rounded down");
+  assert.equal(computeCompleteRate([c("validated", "ci"), c("not_applicable", "ai")], 100).passed, true);
+  assert.equal(computeCompleteRate([c("not_applicable", "ai")], 100).value, null);
+});
+
+test("MAIR-1374: the gate is the complete rate unless RGAA_RATE=ci", () => {
+  assert.equal(rateMode({}), "complete");
+  assert.equal(rateMode({ RGAA_RATE: "CI" }), "ci");
+  assert.throws(() => rateMode({ RGAA_RATE: "audit" }), /complete" or "ci/);
 });

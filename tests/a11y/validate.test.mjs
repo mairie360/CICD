@@ -108,3 +108,11 @@ test("MAIR-318: a state may set its own viewport, within bounds", () => {
   partial.states[0].viewport = { width: 375 };
   assert.ok(checkScope(partial).some((e) => e.includes("height")), checkScope(partial).join("\n"));
 });
+
+test("MAIR-1374: a lib may list the exported components that render no element", () => {
+  const scope = front();
+  scope.components = { without_element: ["SelectScrollUpButton"] };
+  assert.deepEqual(checkScope(scope), []);
+  scope.components = { without_element: ["not-a-component"] };
+  assert.equal(checkScope(scope).length, 1);
+});

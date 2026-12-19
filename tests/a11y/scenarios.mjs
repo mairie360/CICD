@@ -93,12 +93,57 @@ const figureCaption = dom(() =>
 
 export const DATA_TABLES = 'table:not([role="presentation"]):not([role="none"]), [role="table"], [role="grid"]';
 
+// 5.4: the title of a data table is associated with it: a non-empty <caption> as its first child, or
+// a title, aria-label or aria-labelledby whose referenced elements hold text.
 const tableTitle = dom((selector) =>
   [...document.querySelectorAll(selector)]
     .filter((t) => window.__rgaa.visible(t))
-    .filter((t) => !(t.querySelector(":scope > caption")?.textContent.trim() || t.getAttribute("aria-label") || t.getAttribute("aria-labelledby") || t.getAttribute("title")))
-    .map((t) => window.__rgaa.failure(t, "data table without a title (caption, aria-labelledby or aria-label)")),
+    .flatMap((t) => {
+      const caption = t.querySelector(":scope > caption");
+      if (caption && caption !== t.firstElementChild) return [window.__rgaa.failure(t, "the <caption> of a data table must be its first child")];
+      const labelledby = (t.getAttribute("aria-labelledby") ?? "").trim();
+      if (labelledby) {
+        const text = labelledby.split(/\s+/).map((id) => document.getElementById(id)?.textContent.trim() ?? "").join("");
+        return text ? [] : [window.__rgaa.failure(t, "aria-labelledby of a data table references no element with text")];
+      }
+      const named = caption?.textContent.trim() || t.getAttribute("aria-label")?.trim() || t.getAttribute("title")?.trim();
+      return named ? [] : [window.__rgaa.failure(t, "data table without a title (caption, aria-labelledby or aria-label)")];
+    }),
 DATA_TABLES);
+
+// 5.7 (tests 5.7.1 to 5.7.5): each header cell is associated with its data cells. A header applies to
+// the whole column (its row holds only headers) or the whole row (first cell of its row): it then
+// needs a unique id, a scope or a role rowheader / columnheader. Any other header applies to part of
+// the table only: it needs a unique id, no scope nor role, and the data cells it heads list it in
+// their headers attribute.
+const headerAssociation = dom((selector) => {
+  const out = [];
+  for (const table of [...document.querySelectorAll(selector)].filter((t) => t.localName === "table" && window.__rgaa.visible(t))) {
+    const rows = [...table.rows];
+    const referenced = new Set(
+      [...table.querySelectorAll("td[headers], th[headers]")].flatMap((c) => c.getAttribute("headers").trim().split(/\s+/)),
+    );
+    for (const row of rows) {
+      const cells = [...row.cells];
+      // A row of headers may start with an empty corner cell.
+      const headerRow = cells.some((c) => c.localName === "th") && cells.filter((c) => c.localName !== "th").every((c) => !c.textContent.trim());
+      cells.forEach((cell, index) => {
+        if (cell.localName !== "th") return;
+        const id = cell.id && document.querySelectorAll(`#${CSS.escape(cell.id)}`).length === 1 ? cell.id : "";
+        const scope = cell.getAttribute("scope");
+        const role = ["rowheader", "columnheader"].includes(cell.getAttribute("role")) ? cell.getAttribute("role") : "";
+        if (headerRow || index === 0) {
+          if (!id && !scope && !role) out.push(window.__rgaa.failure(cell, "header cell without a unique id, a scope nor a role rowheader / columnheader"));
+          return;
+        }
+        if (scope || role) out.push(window.__rgaa.failure(cell, "header of part of the table only: no scope nor role rowheader / columnheader, use an id and headers"));
+        else if (!id) out.push(window.__rgaa.failure(cell, "header of part of the table only without a unique id"));
+        else if (!referenced.has(id)) out.push(window.__rgaa.failure(cell, `no data cell lists the header "${id}" in its headers attribute`));
+      });
+    }
+  }
+  return out.slice(0, 20);
+}, DATA_TABLES);
 
 const layoutTable = dom(() =>
   [...document.querySelectorAll('table[role="presentation"], table[role="none"]')]
@@ -258,6 +303,75 @@ const orientation = dom(() => {
   }
   return out;
 });
+
+// 13.8: content that moves or blinks for more than 5 s, started by itself, can be stopped. A running
+// animation of a visible element that never stops or lasts more than 5 s, or an autoplaying video
+// without controls, fails when it keeps moving with "reduce motion" (the context's setting) and the
+// page offers no pause / stop control. One that only moves with motion allowed stops through the
+// system setting: review, like one next to a pause control (it may not control that content).
+// Loading indicators (spinners, skeletons, role status / progressbar, aria-busy) are not moving
+// content to control. An animated image cannot be told from a still one: review.
+const longAnimations = (page) =>
+  page.evaluate(() => {
+    const loading = (el) =>
+      Boolean(el.closest('[role="status"], [role="progressbar"], [aria-busy="true"]')) ||
+      [el, el.parentElement].some((e) => e && /spin|skeleton|loading|loader|progress/i.test(`${e.getAttribute("class") ?? ""} ${e.getAttribute("data-m360-component") ?? ""}`));
+    const out = [];
+    const seen = new Set();
+    for (const animation of document.getAnimations()) {
+      const el = animation.effect?.target;
+      if (!(el instanceof Element) || seen.has(el) || !window.__rgaa.visible(el) || animation.playState !== "running" || loading(el)) continue;
+      const timing = animation.effect.getComputedTiming();
+      const total = timing.iterations === Infinity ? Infinity : (timing.duration || 0) * timing.iterations;
+      if (total <= 5000) continue;
+      seen.add(el);
+      el.dataset.rgaaMoving = String(out.length);
+      out.push({ ...window.__rgaa.failure(el, ""), forever: timing.iterations === Infinity, seconds: Math.round(total / 1000) });
+    }
+    return out;
+  });
+
+async function movingContent(page) {
+  await page.waitForTimeout(100);
+  const reduced = await longAnimations(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  try {
+    await page.waitForTimeout(150);
+    const allowed = await longAnimations(page);
+    return await page.evaluate(({ reduced, allowed }) => {
+      document.querySelectorAll("[data-rgaa-moving]").forEach((el) => delete el.dataset.rgaaMoving);
+      const failures = [];
+      const review = [];
+      const text = (s) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+      const control = [...document.querySelectorAll('button, [role="button"], input[type="button"]')].some(
+        (b) => window.__rgaa.visible(b) && /pause|stop|arr[eê]ter|suspendre/.test(text(`${b.textContent} ${b.getAttribute("aria-label") ?? ""} ${b.getAttribute("title") ?? ""}`)),
+      );
+      const what = (a) => (a.forever ? "animation that never stops" : `animation of ${a.seconds} s`);
+      const keeps = new Set(reduced.map((a) => a.target));
+      for (const a of reduced) {
+        const { forever, seconds, ...item } = a;
+        if (control) review.push({ ...item, message: `${what(a)}; a pause / stop control exists: does it control it?` });
+        else failures.push({ ...item, message: `${what(a)} with no way to pause it, even with reduced motion` });
+      }
+      for (const a of allowed.filter((x) => !keeps.has(x.target))) {
+        const { forever, seconds, ...item } = a;
+        if (review.length < 20) review.push({ ...item, message: `${what(a)} that stops only with the system setting "reduce motion": is there another way to pause it?` });
+      }
+      for (const video of document.querySelectorAll("video[autoplay]")) {
+        if (!window.__rgaa.visible(video) || video.controls) continue;
+        const item = window.__rgaa.failure(video, control ? "video that plays by itself; a pause / stop control exists: does it control it?" : "video that plays by itself without controls");
+        (control ? review : failures).push(item);
+      }
+      for (const img of document.querySelectorAll('img[src*=".gif" i], img[src^="data:image/gif" i], img[src*=".apng" i], img[src*=".webp" i]')) {
+        if (window.__rgaa.visible(img) && img.naturalWidth > 1 && review.length < 20) review.push(window.__rgaa.failure(img, "image that may be animated: does it move for more than 5 s?"));
+      }
+      return { failures: failures.slice(0, 20), review };
+    }, { reduced, allowed });
+  } finally {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.waitForTimeout(100);
+  }
+}
 
 // --- Keyboard and hover (they move the focus) -------------------------------------------------
 
@@ -440,6 +554,7 @@ export const SCENARIOS = {
   "decorative-svg": decorativeSvg,
   "figure-caption": figureCaption,
   "table-title": tableTitle,
+  "header-association": headerAssociation,
   "layout-table": layoutTable,
   "group-legend": groupLegend,
   "invalid-fields": invalidFields,
@@ -448,6 +563,7 @@ export const SCENARIOS = {
   "zoom-200": zoom200,
   "text-spacing": textSpacing,
   orientation,
+  "moving-content": movingContent,
   keyboard,
   "modal-focus": modalFocus,
   "focus-visible": focusVisible,

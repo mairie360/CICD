@@ -5,6 +5,11 @@
 // shows, so that rgaa.yaml gets a state for them. It never changes the exit code of the gate.
 //
 //   node components.mjs <front src dir> <report dir>
+//   node components.mjs --lib <lib src dir> <report dir> [--require]
+//
+// The --lib form (MAIR-1374) is the lib's own coverage: every component it exports (src/index.ts[x]
+// and src/entries/*.ts) must be shown by a state of its rgaa.yaml; with --require a missing one, or a
+// run without any marker, fails (exit 1).
 //
 // Runs after the stack, on the runner (no dependency): adds `lib_components` to report.json and a
 // section to summary.md.
@@ -100,7 +105,65 @@ export function summarizeCoverage(cov) {
   return `${lines.join("\n")}\n`;
 }
 
-export function main([srcDir, reportDir] = []) {
+// Components a lib exports: the named exports of its entry files that are components (capitalized),
+// presets objects and types left out.
+export function exportedComponents(srcDir) {
+  const files = ["index.tsx", "index.ts"].map((f) => join(srcDir, f)).filter(existsSync);
+  const entries = join(srcDir, "entries");
+  if (existsSync(entries)) files.push(...readdirSync(entries).filter((f) => SOURCE.test(f)).sort().map((f) => join(entries, f)));
+  const names = new Set();
+  for (const file of files) {
+    for (const [, typeOnly, list] of readFileSync(file, "utf8").matchAll(/export\s+(type\s+)?\{([^}]*)\}\s*from/g)) {
+      if (typeOnly) continue;
+      for (const raw of list.split(",")) {
+        const spec = raw.trim();
+        if (!spec || spec.startsWith("type ")) continue;
+        const name = spec.split(/\s+as\s+/).pop().trim();
+        if (/^[A-Z]/.test(name) && !/^[A-Z0-9_]+$/.test(name) && !name.endsWith("Presets")) names.add(name);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+// `withoutElement`: exported components that render no element (rgaa.yaml `components.without_element`).
+export function libCoverage(srcDir, states, withoutElement = []) {
+  const skipped = new Set(withoutElement);
+  const exported = exportedComponents(srcDir).filter((name) => !skipped.has(name));
+  const seen = [...new Set(states.flatMap((s) => s.components ?? []))].sort();
+  const shown = new Set(seen);
+  return { exported, seen, missing: exported.filter((name) => !shown.has(name)), marked: seen.length > 0 };
+}
+
+export function summarizeLibCoverage(cov) {
+  const lines = ["", "### Exported components (MAIR-1374)", ""];
+  if (!cov.marked) lines.push("No captured state shows a `data-m360-component` marker: the coverage of the exported components cannot be measured.");
+  else if (cov.missing.length === 0) lines.push(`Every exported component (${cov.exported.length}) is shown by at least one state of rgaa.yaml.`);
+  else lines.push(`${cov.missing.length} of the ${cov.exported.length} exported components are shown by no state of rgaa.yaml: ${cov.missing.join(", ")}.`);
+  return `${lines.join("\n")}\n`;
+}
+
+function mainLib([srcDir, reportDir, flag] = []) {
+  const reportFile = join(reportDir ?? "", "report.json");
+  if (!srcDir || !reportDir || !existsSync(reportFile)) {
+    console.log(`::error title=RGAA::exported component coverage: ${reportDir ? reportFile : "usage: components.mjs --lib <src> <report> [--require]"} is missing`);
+    return flag === "--require" || !reportDir ? 1 : 0;
+  }
+  const report = JSON.parse(readFileSync(reportFile, "utf8"));
+  const cov = libCoverage(srcDir, report.states ?? [], report.components?.without_element ?? []);
+  report.exported_components = cov;
+  writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);
+  const summary = join(reportDir, "summary.md");
+  writeFileSync(summary, `${existsSync(summary) ? readFileSync(summary, "utf8") : ""}${summarizeLibCoverage(cov)}`);
+  const level = flag === "--require" ? "error" : "warning";
+  if (!cov.marked) console.log(`::${level} title=RGAA::no state shows a data-m360-component marker`);
+  for (const name of cov.missing) console.log(`::${level} title=RGAA::exported component ${name} is shown by no state of rgaa.yaml`);
+  return flag === "--require" && (!cov.marked || cov.missing.length > 0) ? 1 : 0;
+}
+
+export function main(argv = []) {
+  if (argv[0] === "--lib") return mainLib(argv.slice(1));
+  const [srcDir, reportDir] = argv;
   if (!srcDir || !reportDir) {
     console.error("usage: node components.mjs <front src dir> <report dir>");
     return 2;

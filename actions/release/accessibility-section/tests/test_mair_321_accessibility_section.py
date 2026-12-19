@@ -186,5 +186,39 @@ class Wiring(unittest.TestCase):
         self.assertIn('rgaa', re.search(r'\n    needs: \[(.+)\]', self.promote).group(1).split(', '))
 
 
+
+class CompleteRate(unittest.TestCase):
+    """MAIR-1374: a version 2 report gates on the complete rate, and the AI explains its failures."""
+
+    REPORT = {
+        'version': 2, 'target': 'http://localhost:5000',
+        'rate': {'mode': 'complete', 'validated': 40, 'invalidated': 2, 'to_review': 8, 'not_applicable': 12,
+                 'decided_by_ci': 20, 'decided_by_ai': 30, 'value': 80, 'min': 60, 'passed': True},
+        'criteria': [
+            {'id': '3.2', 'status': 'invalidated', 'decided_by': 'ci', 'failures': [failure('home', 'p.note')]},
+            {'id': '6.1', 'status': 'invalidated', 'decided_by': 'ai', 'failures': [],
+             'ai': {'invalid': [{'state': 'home', 'target': 'main > a', 'name': 'Cliquez ici',
+                                 'reason': 'Le lien « Cliquez ici » ne dit pas où il mène.'}]}},
+            {'id': '4.1', 'status': 'not_applicable', 'decided_by': 'ai', 'failures': []},
+        ],
+        'states': [{'id': 'home', 'reached': True}],
+    }
+
+    def test_complete_rate_and_ai_explanations(self):
+        lines = '\n'.join(section_module.section(self.REPORT, None))
+        self.assertIn('Taux de conformité (tests automatiques et verdicts IA) : **80 %** (40 critère(s) validé(s) sur 50', lines)
+        self.assertIn("par l'IA, avec une explication : 30", lines)
+        self.assertIn('non applicables : 12', lines)
+        self.assertIn('**Critère 6.1** : 1 élément(s) en échec sur `home`', lines)
+        self.assertIn('`main > a` (`IA`) : Le lien « Cliquez ici » ne dit pas où il mène.', lines)
+        self.assertNotIn('Critères à vérifier manuellement', lines)
+
+    def test_status_change_to_not_applicable(self):
+        previous = json.loads(json.dumps(self.REPORT))
+        previous['criteria'][2]['status'] = 'to_review'
+        rows = section_module.changes(self.REPORT, previous)
+        self.assertEqual(rows, ['- Critère 4.1 : à vérifier → non applicable'])
+
+
 if __name__ == '__main__':
     unittest.main()

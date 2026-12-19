@@ -78,6 +78,10 @@ jobs:
       - name: Test the wiring of the main gates
         run: python3 -m unittest discover -s tests/main_gates -v
 
+      # MAIR-1374: the RGAA engine before release-dev, the complete rate of the gates.
+      - name: Test the wiring of the RGAA checks
+        run: python3 -m unittest discover -s tests/rgaa_dev -v
+
       # MAIR-1440: the pull request smoke of APIs_cicd.yml.
       - name: Test the pull request smoke of the APIs
         run: python3 -m unittest discover -s actions/integration/apis/tests -v

@@ -56,10 +56,31 @@ on:
         type: number
         default: 0
         description: "Highest number of texts whose computed style differs, per frame, in blocking mode"
+      # [NOUVEAU] MAIR-1374: the RGAA engine on every main push, before release-dev.
+      rgaa_dev_gate:
+        required: false
+        type: string
+        default: "report"
+        description: "RGAA check of the main push before release-dev: `report` (report and n8n alert, never blocks the release), `enforce` (a failure blocks release-dev) or `off`"
+      rgaa_min_rate:
+        required: false
+        type: number
+        default: 60
+        description: "Minimum RGAA complete rate (percent) of the dev check: every applicable criterion, decided by the checks or the AI"
+      rgaa_ai_model:
+        required: false
+        type: string
+        default: "claude-sonnet-5-5"
+        description: "Claude model of the AI part of the dev RGAA check; without ANTHROPIC_REVIEW_API_KEY the criteria it decides are not approved"
     secrets:
       ANTHROPIC_API_KEY:
         required: false
         description: "Deprecated, unused: kept optional so that callers still passing it do not fail; pass nothing"
+      # [NOUVEAU] MAIR-1374: AI part of the dev RGAA check (the low-quota org key of the AI reviews).
+      ANTHROPIC_REVIEW_API_KEY:
+        required: false
+      ANTHROPIC_WORKSPACE_ID:
+        required: false
       RELEASE_APP_ID:
         required: false
         description: "Deprecated, unused: kept optional so that callers still passing it do not fail; pass nothing"
@@ -302,11 +323,73 @@ jobs:
           sha: ${{ github.sha }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # [NOUVEAU] MAIR-1374: the RGAA engine on the main push, before release-dev, so that a regression or
+  # a broken accessibility stack is seen at the next commit instead of at the prod release (MAIR-1215).
+  # The front's accessibility_test.sh builds the image of the commit (no IMAGE_REF). Same AI verdict
+  # cache as the prod gate (actions/cache, key per repository). `report`: the report and an n8n alert,
+  # the job never fails; `enforce`: a failure blocks release-dev, once both fronts are above the
+  # threshold. The prod gate of promote-prod.yml stays in place.
+  accessibility_dev:
+    name: RGAA check (dev)
+    if: github.ref == 'refs/heads/main' && inputs.rgaa_dev_gate != 'off'
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+
+      - name: Run the RGAA check
+        id: rgaa
+        timeout-minutes: 30
+        continue-on-error: ${{ inputs.rgaa_dev_gate == 'report' }}
+        uses: ./cicd-repo/actions/promote/rgaa-front
+        with:
+          image_ref: ""
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          min_rate: ${{ inputs.rgaa_min_rate }}
+          rate_mode: complete
+          revision: ${{ github.sha }}
+          ai_model: ${{ inputs.rgaa_ai_model }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_REVIEW_API_KEY }}
+          anthropic_workspace_id: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          timeout_minutes: "30"
+
+      - name: Dump container logs
+        if: failure() || steps.rgaa.outcome == 'failure'
+        uses: ./cicd-repo/actions/integration/container-logs
+
+      - name: Alert n8n (report mode)
+        if: steps.rgaa.outcome == 'failure' && inputs.rgaa_dev_gate == 'report'
+        uses: ./cicd-repo/actions/notify/cicd-failure
+        with:
+          n8n_webhook_secret: ${{ secrets.N8N_WEBHOOK_SECRET }}
+
+      - name: Report mode
+        if: steps.rgaa.outcome == 'failure' && inputs.rgaa_dev_gate == 'report'
+        run: echo "::warning title=RGAA::the dev RGAA check failed in report mode, release-dev goes on. See the job summary and the rgaa-report artifact"
+
   release-dev:
-    if: github.ref == 'refs/heads/main'
+    # [CHANGEMENT] MAIR-1374: the dev RGAA check is skipped with rgaa_dev_gate off, which must not skip
+    # the release: every need is named.
+    if: >-
+      github.ref == 'refs/heads/main' && !cancelled()
+      && needs.dev_version.result == 'success' && needs.lint.result == 'success'
+      && needs.security_audit.result == 'success' && needs.security_sast.result == 'success'
+      && needs.test.result == 'success' && needs.contract_pins.result == 'success'
+      && (needs.accessibility_dev.result == 'success' || needs.accessibility_dev.result == 'skipped')
     # [CHANGEMENT] MAIR-1009: the checks `build` used to wait for, without `build` itself.
     # [CHANGEMENT] MAIR-1244: never release an image built on a contract preview (deleted with its PR).
-    needs: [dev_version, lint, security_audit, security_sast, test, contract_pins]
+    needs: [dev_version, lint, security_audit, security_sast, test, contract_pins, accessibility_dev]
     runs-on: ubuntu-latest
     # [CHANGEMENT] MAIR-416: no `environment: Dev`, so no approval gate: every commit on main
     # is released to dev right away. Staging and prod are promote-staging.yml / promote-prod.yml
@@ -404,6 +487,7 @@ jobs:
       - build
       - test
       - dev_version
+      - accessibility_dev
       - release-dev
       - main_gates
       - design_match
