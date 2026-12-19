@@ -47,7 +47,7 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
     - name: Install cargo-mutants
-      uses: taiki-e/install-action@c9e463e7e6cfa36ddea45a233b6383e7329f7747 # cargo-mutants
+      uses: taiki-e/install-action@3dd23ba3788514861c2a79b5274b3139566ec148 # cargo-mutants
       with:
         tool: cargo-mutants
 

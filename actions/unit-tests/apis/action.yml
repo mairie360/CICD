@@ -35,7 +35,7 @@ runs:
     # [CHANGEMENT] Installation via taiki-e/install-action (plus rapide que `cargo install`),
     # aligné sur back-lib-cicd.yml.
     - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
+      uses: taiki-e/install-action@5b998cbb89ec98c8b452ad57cba5db9c368e4f55 # cargo-llvm-cov
 
     # [CHANGEMENT] Passe par l'alias cargo `cov` défini par le repo consommateur
     # (aligné sur la convention `cargo lint_check`). L'alias doit exécuter les tests,

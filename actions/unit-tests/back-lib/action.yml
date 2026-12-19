@@ -30,7 +30,7 @@ runs:
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
+      uses: taiki-e/install-action@5b998cbb89ec98c8b452ad57cba5db9c368e4f55 # cargo-llvm-cov
 
     # [CHANGEMENT] MAIR-467: the tests run once. `cargo llvm-cov` runs them and writes
     # `codecov.json` in the same pass (it used to be `cargo test --release`, then a second
