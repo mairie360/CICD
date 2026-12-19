@@ -128,6 +128,10 @@ jobs:
       - name: Test the contract preview cleanup
         run: python3 -m unittest discover -s actions/release/contract-preview-cleanup/tests -v
 
+      # MAIR-1488: stale GitHub Actions caches deleted, docker-release's layer cache in GHCR.
+      - name: Test the cache cleanup and the GHCR image cache
+        run: python3 -m unittest discover -s actions/maintenance/cache-cleanup/tests -v
+
       # MAIR-999: the promotions republish the dev / staging OpenAPI package instead of compiling it.
       - name: Test the OpenAPI package promotion
         run: python3 -m unittest discover -s actions/release/promote-openapi/tests -v
