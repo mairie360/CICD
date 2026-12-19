@@ -9,7 +9,7 @@ plus seulement ceux que les contrôles automatiques décident.
 
 Un critère dont la grille est mécanique a `coverage: full` dans `tests/a11y/criteria.yaml` : ses
 contrôles le décident (18 critères sur 106 ; 5.4, 5.7, 10.11 et 13.8 les ont rejoints avec les
-scénarios `header-association` et `moving-content` et un `table-title` renforcé). Chaque autre
+scénarios `header-association` et `moving-content` et un `table-title` renforcé ; `moving-content` laisse de côté les indicateurs de chargement et met en revue une animation qui s'arrête avec le réglage système « réduire les animations »). Chaque autre
 critère porte un champ `why` (ce que les contrôles ne peuvent pas décider, et pourquoi) et un mode
 `ai`.
 

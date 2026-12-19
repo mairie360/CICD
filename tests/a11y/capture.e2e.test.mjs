@@ -167,12 +167,16 @@ const TABLES_BAD = page(
       <tr><td>Mairie</td><th scope="row">Sous-total</th></tr></table>
   </main>`,
 );
-// MAIR-1374 (13.8): an animation that never stops, then the same one next to a pause button.
+// MAIR-1374 (13.8): an animation that never stops, even with reduced motion, then the same one next to a
+// pause button; one that stops with reduced motion; loading indicators.
 const MOVING = (withControl) =>
   page(
     "fr",
-    `<main><h1>Actualités</h1><p class="ticker">Fermeture exceptionnelle lundi</p>${withControl ? "<button>Mettre en pause</button>" : ""}<p class="short">Bienvenue</p></main>`,
-    "<style>@keyframes slide{from{transform:translateX(0)}to{transform:translateX(40px)}} .ticker{animation:slide 2s linear infinite} .short{animation:slide 1s linear 1}</style>",
+    `<main><h1>Actualités</h1><p class="ticker">Fermeture exceptionnelle lundi</p>${withControl ? "<button>Mettre en pause</button>" : ""}<p class="short">Bienvenue</p>
+      <p class="float">Illustration</p><span class="spinner" aria-hidden="true">o</span><div role="status"><span class="dot">Chargement</span></div></main>`,
+    `<style>@keyframes slide{from{transform:translateX(0)}to{transform:translateX(40px)}} .ticker{animation:slide 2s linear infinite} .short{animation:slide 1s linear 1}
+      .spinner,.dot{display:inline-block;animation:slide 1s linear infinite}
+      @media (prefers-reduced-motion: no-preference){.float{animation:slide 3s linear infinite}}</style>`,
   );
 
 let server;
@@ -433,10 +437,13 @@ test("MAIR-1374: 5.4 and 5.7 decide the association of titles and headers of dat
 
 test("MAIR-1374: 13.8 fails a never-ending animation and leaves one with a pause control to review", { skip: !e2e }, async () => {
   const moving = await capture("/moving", ["13.8"]);
-  assert.deepEqual(failing(moving, "13.8").map((f) => [f.target, f.message]), [["body > main > p:nth-of-type(1)", "animation that never stops, with no way to pause it"]]);
+  assert.deepEqual(failing(moving, "13.8").map((f) => [f.target, f.message]), [
+    ["body > main > p:nth-of-type(1)", "animation that never stops with no way to pause it, even with reduced motion"],
+  ], "the spinner and the status dot are loading indicators");
+  assert.deepEqual(moving.checks["scenario:moving-content"].review.map((r) => r.target), ["body > main > p:nth-of-type(3)"], "stops with reduced motion: review");
   const controlled = await capture("/moving-control", ["13.8"]);
   assert.deepEqual(failing(controlled, "13.8"), []);
-  assert.equal(controlled.checks["scenario:moving-content"].review.length, 1);
+  assert.equal(controlled.checks["scenario:moving-content"].review.length, 2);
   const still = await capture("/good", ["13.8"]);
   assert.deepEqual(still.checks["scenario:moving-content"], { failures: [], review: [] }, "the context keeps reducing motion afterwards");
 });

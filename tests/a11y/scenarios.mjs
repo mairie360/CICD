@@ -304,41 +304,69 @@ const orientation = dom(() => {
   return out;
 });
 
-// 13.8: content that moves or blinks for more than 5 s, started by itself, can be stopped. Run with
-// motion allowed (the context reduces motion to keep the fingerprints stable): an infinite or
-// longer than 5 s animation of a visible element, or an autoplaying video, fails unless the page
-// offers a pause / stop control, which is then left to review (it may not control that content).
-// An animated image cannot be told from a still one: listed for review.
+// 13.8: content that moves or blinks for more than 5 s, started by itself, can be stopped. A running
+// animation of a visible element that never stops or lasts more than 5 s, or an autoplaying video
+// without controls, fails when it keeps moving with "reduce motion" (the context's setting) and the
+// page offers no pause / stop control. One that only moves with motion allowed stops through the
+// system setting: review, like one next to a pause control (it may not control that content).
+// Loading indicators (spinners, skeletons, role status / progressbar, aria-busy) are not moving
+// content to control. An animated image cannot be told from a still one: review.
+const longAnimations = (page) =>
+  page.evaluate(() => {
+    const loading = (el) =>
+      Boolean(el.closest('[role="status"], [role="progressbar"], [aria-busy="true"]')) ||
+      [el, el.parentElement].some((e) => e && /spin|skeleton|loading|loader|progress/i.test(`${e.getAttribute("class") ?? ""} ${e.getAttribute("data-m360-component") ?? ""}`));
+    const out = [];
+    const seen = new Set();
+    for (const animation of document.getAnimations()) {
+      const el = animation.effect?.target;
+      if (!(el instanceof Element) || seen.has(el) || !window.__rgaa.visible(el) || animation.playState !== "running" || loading(el)) continue;
+      const timing = animation.effect.getComputedTiming();
+      const total = timing.iterations === Infinity ? Infinity : (timing.duration || 0) * timing.iterations;
+      if (total <= 5000) continue;
+      seen.add(el);
+      el.dataset.rgaaMoving = String(out.length);
+      out.push({ ...window.__rgaa.failure(el, ""), forever: timing.iterations === Infinity, seconds: Math.round(total / 1000) });
+    }
+    return out;
+  });
+
 async function movingContent(page) {
+  await page.waitForTimeout(100);
+  const reduced = await longAnimations(page);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   try {
     await page.waitForTimeout(150);
-    return await page.evaluate(() => {
+    const allowed = await longAnimations(page);
+    return await page.evaluate(({ reduced, allowed }) => {
+      document.querySelectorAll("[data-rgaa-moving]").forEach((el) => delete el.dataset.rgaaMoving);
       const failures = [];
       const review = [];
       const text = (s) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
       const control = [...document.querySelectorAll('button, [role="button"], input[type="button"]')].some(
         (b) => window.__rgaa.visible(b) && /pause|stop|arr[eê]ter|suspendre/.test(text(`${b.textContent} ${b.getAttribute("aria-label") ?? ""} ${b.getAttribute("title") ?? ""}`)),
       );
-      const report = (el, message) => (control ? review : failures).push(window.__rgaa.failure(el, control ? `${message}; a pause / stop control exists: does it control it?` : message));
-      const seen = new Set();
-      for (const animation of document.getAnimations()) {
-        const el = animation.effect?.target;
-        if (!(el instanceof Element) || seen.has(el) || !window.__rgaa.visible(el) || animation.playState !== "running") continue;
-        const timing = animation.effect.getComputedTiming();
-        const total = timing.iterations === Infinity ? Infinity : (timing.duration || 0) * timing.iterations;
-        if (total <= 5000) continue;
-        seen.add(el);
-        report(el, timing.iterations === Infinity ? "animation that never stops, with no way to pause it" : `animation of ${Math.round(total / 1000)} s with no way to pause it`);
+      const what = (a) => (a.forever ? "animation that never stops" : `animation of ${a.seconds} s`);
+      const keeps = new Set(reduced.map((a) => a.target));
+      for (const a of reduced) {
+        const { forever, seconds, ...item } = a;
+        if (control) review.push({ ...item, message: `${what(a)}; a pause / stop control exists: does it control it?` });
+        else failures.push({ ...item, message: `${what(a)} with no way to pause it, even with reduced motion` });
+      }
+      for (const a of allowed.filter((x) => !keeps.has(x.target))) {
+        const { forever, seconds, ...item } = a;
+        if (review.length < 20) review.push({ ...item, message: `${what(a)} that stops only with the system setting "reduce motion": is there another way to pause it?` });
       }
       for (const video of document.querySelectorAll("video[autoplay]")) {
-        if (window.__rgaa.visible(video) && !video.controls) report(video, "video that plays by itself without controls");
+        if (!window.__rgaa.visible(video) || video.controls) continue;
+        const item = window.__rgaa.failure(video, control ? "video that plays by itself; a pause / stop control exists: does it control it?" : "video that plays by itself without controls");
+        (control ? review : failures).push(item);
       }
       for (const img of document.querySelectorAll('img[src*=".gif" i], img[src^="data:image/gif" i], img[src*=".apng" i], img[src*=".webp" i]')) {
         if (window.__rgaa.visible(img) && img.naturalWidth > 1 && review.length < 20) review.push(window.__rgaa.failure(img, "image that may be animated: does it move for more than 5 s?"));
       }
       return { failures: failures.slice(0, 20), review };
-    });
+    }, { reduced, allowed });
   } finally {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForTimeout(100);
