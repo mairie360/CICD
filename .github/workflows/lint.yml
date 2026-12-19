@@ -41,6 +41,9 @@ jobs:
           sys.exit(bad)
           PY
 
+      - name: Test the scope of the unit tests of a pull request (MAIR-1485)
+        run: python3 -m unittest discover -s actions/unit-tests/scope/tests -v
+
       - name: Test the frontend dev exception guards
         run: python3 -m unittest discover -s actions/release/frontend-dev-exception/tests -v
 

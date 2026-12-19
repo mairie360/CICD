@@ -312,6 +312,24 @@ first runs the lib's `scripts/check-standalone-stylesheet.mjs` in the same image
 attaches `dist/styles.css` to the lib's GitHub release (MAIR-1387: the file artifacts load). Tests: `npm test` in
 `actions/design-match` and an end-to-end run (twice, same result) in the runner image (`design-match` job of `lint.yml`).
 
+## Impacted unit tests on pull requests (`actions/unit-tests/scope`, MAIR-1485)
+
+The `unit-tests/{apis,back-lib,bffs,bffs-lib}` actions start with a `scope` step (`scope.py`,
+standard library). On a push to main or any event but a pull request to main it answers `full`:
+the usual `cargo cov` / `npm test` with its threshold. On a pull request to main it diffs the merge
+commit with its first parent (`git fetch --depth=1` of that commit, the job's checkout stays
+shallow) and answers `full` (lockfile, root manifest, `.cargo/`, `.github/`, `codecov.yml`, jest /
+tsconfig / Babel configuration, a file no workspace package owns, every package impacted, a `cov`
+alias or test script it cannot narrow, or any failure), `partial` (Rust: `cargo llvm-cov -p` on the
+changed workspace packages and their reverse dependencies, the `cov` alias minus `--workspace` and
+`--fail-under-*`; Node: the `jest` test script with `--findRelatedTests <files> --coverageThreshold
+{}`) or `none` (docs and other files no test reads: no test, no upload). The partial argv goes
+through a NUL-separated file in `$RUNNER_TEMP`. Codecov uploads carry the flag `full` or `impacted`
+(README: the `codecov.yml` a consumer needs to keep `codecov/project` on the full report). The
+fronts and `front-lib` are out of scope (their test scripts would have to change). Keep the list of
+full-run files of `scope.py` in step with what the stacks' tests read; tests in
+`actions/unit-tests/scope/tests` (`lint.yml`).
+
 ## Mutation testing (`mutation_cicd.yml`, `actions/mutation/`)
 
 Weekly (night cron on a different day per repo, so one or two run per night, plus `workflow_dispatch`)
@@ -365,6 +383,7 @@ actions/
   lint/<stack>           lint command                                             apis bffs fronts back-lib bffs-lib front-lib
   build/<stack>          build + build artifacts                                  apis bffs fronts back-lib bffs-lib front-lib
   unit-tests/<stack>     tests + Codecov upload                                   apis bffs fronts back-lib bffs-lib front-lib db terraform (fmt/validate/test)
+  unit-tests/scope       scope.py: impacted tests of a pull request to main (MAIR-1485), used by unit-tests/{apis,back-lib,bffs,bffs-lib}
   integration/<stack>    integration tests against the dev image                  apis, bffs (newman collection, junit summary + artifact)
   integration/container-logs   "Dump container logs" step shared by every job that starts a Docker stack
   integration/upstream-images  digests behind the moving upstream tags (${UPSTREAM_TAG:-dev}) of the stack, first step of every stack action (MAIR-998)
