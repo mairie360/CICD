@@ -246,8 +246,16 @@ runs:
         secret-envs: ${{ inputs.build_secret_envs }}
         provenance: mode=max
         sbom: true
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        # [CHANGEMENT] MAIR-1488: the layer cache lives in the image's own GHCR package (tag
+        # `buildcache`, which `resolve` and `prune-prerelease-tags` ignore: they only read
+        # X.Y.Z-dev.N / -rc.N tags) instead of the 10 GB GitHub Actions quota, where the blobs of
+        # `type=gha` (up to 1 GB each) evicted `main`'s Rust caches. `ignore-error`: a cache that
+        # cannot be read or written never blocks a release. `type=gha` stays a read fallback until
+        # the registry cache exists.
+        cache-from: |
+          type=registry,ref=${{ steps.meta.outputs.primary_image }}:buildcache
+          type=gha
+        cache-to: type=registry,ref=${{ steps.meta.outputs.primary_image }}:buildcache,mode=max,compression=zstd,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
     - name: Build & Push (dev) - secondary image
       id: build_extra
@@ -264,8 +272,11 @@ runs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
         provenance: mode=max
         sbom: true
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        # [CHANGEMENT] MAIR-1488: same registry cache, on the secondary image's own package.
+        cache-from: |
+          type=registry,ref=${{ steps.meta.outputs.extra_image }}:buildcache
+          type=gha
+        cache-to: type=registry,ref=${{ steps.meta.outputs.extra_image }}:buildcache,mode=max,compression=zstd,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
     # dev: the digests come from the build. staging / prod: they are resolved from the prerelease
     # tag of the same commit, never from a mobile tag that another run may have moved meanwhile.

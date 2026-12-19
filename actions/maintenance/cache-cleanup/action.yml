@@ -1,0 +1,46 @@
+name: "Cache cleanup"
+description: >-
+  MAIR-1488: keeps the GitHub Actions cache of the repository under its 10 GB quota. `mode: pull-request`
+  deletes the caches of a closed pull request; `mode: prune` keeps the newest cache per job and ref
+  and deletes the older ones and those of closed pull requests. Only the Rust (`v0-rust-*`) and node
+  (`node-cache-*`, `node-modules-*`) caches are touched. Called by cache-cleanup.yml; needs
+  `actions: write`.
+
+inputs:
+  mode:
+    description: "`pull-request` (delete the caches of `pr_number`) or `prune`"
+    required: true
+  pr_number:
+    description: "Number of the closed pull request (mode pull-request)"
+    required: false
+    default: ""
+  dry_run:
+    description: "'true' only lists what would be deleted"
+    required: false
+    default: "false"
+  github_token:
+    description: "Token with actions: write"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Delete the stale caches
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        REPO: ${{ github.repository }}
+        MODE: ${{ inputs.mode }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        args=(--repo "$REPO")
+        case "$MODE" in
+          pull-request) args+=(--pr "$PR_NUMBER") ;;
+          prune) args+=(--prune) ;;
+          *) echo "::error::unknown mode '$MODE'"; exit 2 ;;
+        esac
+        if [ "$DRY_RUN" = "true" ]; then
+          args+=(--dry-run)
+        fi
+        python3 "$GITHUB_ACTION_PATH/prune.py" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
