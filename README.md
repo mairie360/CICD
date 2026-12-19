@@ -140,7 +140,7 @@ The steps of every job live in composite actions sorted by check type, then by s
 | `actions/dependencies/<stack>` | toolchain setup, install, dependency audit where the stack runs one (`audit: 'true'` for the BFF / front `security_audit` jobs) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
 | `actions/lint/<stack>` | lint command | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
 | `actions/build/<stack>` | build and its artifacts | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
-| `actions/unit-tests/<stack>` | tests and the Codecov upload; `terraform`: fmt, init without backend, validate, `terraform test` of one root (MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib`, `db`, `terraform` |
+| `actions/unit-tests/<stack>` | tests and the Codecov upload, narrowed to the impacted tests on a pull request to main (`scope`, MAIR-1485, see below); `terraform`: fmt, init without backend, validate, `terraform test` of one root (MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib`, `db`, `terraform` |
 | `actions/integration/<stack>` | integration tests against the dev image (`bffs` replays the repo's newman collection, MAIR-262: junit summary in the job summary + `newman-report-<package_name>` artifact); `container-logs` is the log dump shared by every job that starts a Docker stack; `frontend-isolated-qa` holds `target.py` of `frontend-isolated-qa.yml` | `apis`, `bffs`, `fronts` |
 | `actions/security/<stack>` | stack-specific security check: OWASP ZAP (`apis`, `bffs`, `fronts`), `cargo audit` + `cargo deny` (`back-lib`), npm audit + typecheck (`front-lib`), Trivy IaC misconfiguration scan (`terraform`, MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `front-lib`, `terraform` |
 | `actions/security/semgrep`, `actions/security/gitleaks` | cross-stack SAST and secret scan (pinned Docker images), `security_sast` job of every workflow but the fronts' | all but `fronts` |
@@ -158,6 +158,51 @@ step timeouts stay on the workflow steps (a composite step cannot take `timeout-
 jobs that did not use this repo before MAIR-493 only check out `actions/`
 (`sparse-checkout: actions`), so that the consumer's tools (`eslint .`, jest, cargo, Docker build
 contexts) never see this repo's files.
+
+## Impacted unit tests on pull requests (`actions/unit-tests/scope`, MAIR-1485)
+
+A pull request to `main` only runs the unit tests its diff can change. `scope.py` (standard
+library) compares the merge commit of the pull request with its first parent (the base branch it
+was merged onto; the event's `base.sha` when the checkout is not a merge commit) and picks one
+mode, written to the job summary:
+
+| Mode | When | What runs |
+| --- | --- | --- |
+| `full` | push to `main`, any other event; a lockfile, the test or CI configuration, or a file no package owns changed; the detection failed | the usual command (`cargo cov`, `npm test`) **with** its coverage threshold |
+| `partial` | the diff only touches some packages / source files | Rust (`apis`, `back-lib`): `cargo llvm-cov -p <package>…` on the changed workspace packages and every workspace package that depends on them (`cargo metadata`, normal, dev and build dependencies), with the arguments of the repo's `cov` alias minus `--workspace` and the `--fail-under-*` thresholds. Node (`bffs`, `bffs-lib`): the repo's `jest …` test script with `--findRelatedTests <changed files> --coverageThreshold {}` |
+| `none` | only files no test reads changed (`*.md`, `docs/`, images, `renovate.json`, Gitleaks / git ignore files…) | no test, no upload |
+
+Files that always run everything: `.github/`, `codecov.yml`; Rust: `Cargo.lock`, the root
+`Cargo.toml`, `.cargo/`, `rust-toolchain*`; Node: the root `package.json`, `package-lock.json`,
+`.npmrc`, `jest.config.*`, `jest.setup.*`, `tsconfig*.json`, Babel / SWC configuration. A change
+that impacts every workspace package is a `full` run too. A Node partial run needs `npm test` to be
+a plain `jest …` call (no `&&`, no `--watch`); any other script runs everything. Jest relates the
+files itself through its dependency graph (`--findRelatedTests`, rather than `--changedSince`,
+which would need the git history of the pull request in a shallow checkout).
+
+A partial run checks no global threshold (false on a subset): `main` still runs everything with the
+threshold. Its report is uploaded to Codecov under the flag `impacted`, so that `codecov/patch`
+still judges the changed lines; full runs upload under the flag `full`. A consumer that wants
+`codecov/project` to keep measuring the whole repository on a partial pull request reads the
+`full` flag only and carries it forward from the base commit:
+
+```yaml
+coverage:
+  status:
+    project:
+      default:
+        flags: [full]
+flag_management:
+  individual_flags:
+    - name: full
+      carryforward: true
+```
+
+Without it, `codecov/project` of a partial pull request reads the impacted report only. The fronts
+(`unit-tests/fronts`) and `front-lib` keep running every test: narrowing them needs changes to each
+front's test scripts (separate ticket). Tests: `python3 -m unittest discover -s
+actions/unit-tests/scope/tests` (in `lint.yml`: a crate, its dependents, a lockfile, docs only, a
+merge commit diff, the wiring of the four actions).
 
 ## Semgrep SAST (`actions/security/semgrep`)
 
