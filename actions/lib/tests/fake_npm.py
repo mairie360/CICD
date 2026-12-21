@@ -71,6 +71,10 @@ elif cmd == 'pack':
     print('[]')
 elif cmd == 'publish':
     pkg = Path(args[1])
+    # Like npm: a bare name ("generated") is a registry package spec, only a path (/x, ./x, ../x) is a folder.
+    if not args[1].startswith(('/', './', '../')):
+        print('npm error code ENEEDAUTH', file=sys.stderr)
+        sys.exit(1)
     data = json.loads((pkg / 'package.json').read_text())
     out = folder(data['name'])
     out.mkdir(parents=True, exist_ok=True)
