@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { extractItems } from "./extract.mjs";
+import { extractItems, reviewItems, reviewSnapshot } from "./extract.mjs";
 import { DATA_TABLES, SCENARIOS } from "./scenarios.mjs";
 
 const require = createRequire(import.meta.url);
@@ -81,6 +81,9 @@ export async function captureState(page, { scope, criteria, dir, stateId = "", a
 
   // Elements for the AI pre-audit (MAIR-320), before the scenarios move the focus and the layout.
   const aiItems = ai ? await extractItems(page, scope, stateId) : [];
+  // Page review of the remaining criteria (MAIR-1374): the snapshot now, the items once the checks
+  // have run (their items to review are part of what the AI judges).
+  const snapshot = ai ? await reviewSnapshot(page) : null;
 
   const declared = new Set(scope.criteria);
   const undeclared = await page.evaluate(
@@ -108,6 +111,7 @@ export async function captureState(page, { scope, criteria, dir, stateId = "", a
     }
   }
   if (!files.screenshots.includes("mobile-320.png")) await screenshot("mobile-320");
+  if (snapshot) aiItems.push(...reviewItems(snapshot, { scope, criteria, checks, stateId }));
 
   return { fingerprint: fingerprint(html, aria), files, checks, undeclared, aiItems, components };
 }

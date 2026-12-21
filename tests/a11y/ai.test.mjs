@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Anthropic from "@anthropic-ai/sdk";
-import { DEFAULT_MODEL, aiSettings, createClient, elements, estimatedRate, judge, proposals } from "./ai.mjs";
+import { DEFAULT_MODEL, REVIEW_PROMPT, aiSettings, createClient, elements, judge, needsJudging, proposals } from "./ai.mjs";
 import { itemFingerprint, mergeSiteItems } from "./extract.mjs";
 
 const item = (criterion, name, extra = {}) => {
@@ -19,7 +19,17 @@ function fakeClient({ fail } = {}) {
         parse: async (params) => {
           requests.push(params);
           if (fail) throw fail;
-          const elements = JSON.parse(params.messages[0].content[0].text);
+          const sent = JSON.parse(params.messages[0].content[0].text);
+          if (params.system[0].text === REVIEW_PROMPT) {
+            // Page review: invalid when the page title says so, not applicable for media criteria.
+            const verdict = (c) => (/^4\./.test(c.id) ? "not_applicable" : /Cassée/.test(sent.page.title) ? "invalid" : "valid");
+            return {
+              stop_reason: "end_turn",
+              usage: { input_tokens: 3000, output_tokens: 300 },
+              parsed_output: { verdicts: sent.criteria.map((c) => ({ criterion: c.id, verdict: verdict(c), reason: `raison ${c.id}` })) },
+            };
+          }
+          const elements = sent;
           return {
             stop_reason: "end_turn",
             usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
@@ -115,21 +125,23 @@ test("the workspace id is sent as a header when set", () => {
   assert.equal(createClient({ ANTHROPIC_API_KEY: "k" })._options.defaultHeaders, undefined);
 });
 
-test("proposals and estimated rate", async () => {
+test("proposals: one invalid element invalidates, uncertain keeps the reasons, all valid validates", async () => {
   const items = [item("6.1", "Accueil"), item("6.1", "Cliquez ici"), item("11.2", "Nom")];
   const { verdicts } = await judge(items, { client: fakeClient(), model: "claude-sonnet-5-5", cache: { version: 1, verdicts: {} } });
   const ai = proposals(items, verdicts);
   assert.equal(ai["6.1"].proposal, "invalidated");
   assert.equal(ai["6.1"].invalid[0].name, "Cliquez ici");
   assert.equal(ai["11.2"].proposal, "validated");
-  const criteria = [
-    { id: "1.1", status: "validated" },
-    { id: "3.2", status: "invalidated" },
-    { id: "6.1", status: "to_review" },
-    { id: "11.2", status: "to_review" },
-    { id: "3.1", status: "to_review" },
-  ];
-  assert.deepEqual(estimatedRate(criteria, ai), { validated: 2, invalidated: 2, value: 50 });
+  const unsure = item("1.3", "Photo");
+  const na = item("4.1", "Page");
+  const mixed = proposals([unsure, na, item("1.3", "Logo")], {
+    [unsure.fingerprint]: { verdict: "uncertain", reason: "image floue" },
+    [na.fingerprint]: { verdict: "not_applicable", reason: "aucun média" },
+    [item("1.3", "Logo").fingerprint]: { verdict: "valid", reason: "ok" },
+  });
+  assert.equal(mixed["1.3"].proposal, "uncertain");
+  assert.deepEqual(mixed["1.3"].uncertain_reasons.map((r) => r.reason), ["image floue"]);
+  assert.equal(mixed["4.1"].proposal, "not_applicable");
 });
 
 test("elements lists every judged element once per state, without screenshots", async () => {
@@ -204,4 +216,64 @@ test("MAIR-320: the screenshot of a page never changes its fingerprint, its mark
   const same = itemFingerprint("3.1", { ...base, image: "AAAA", image_type: "image/jpeg" });
   assert.equal(itemFingerprint("3.1", { ...base, image: "BBBB", image_type: "image/jpeg" }), same);
   assert.notEqual(itemFingerprint("3.1", { ...base, markup: "b".repeat(64) }), same);
+});
+
+// --- MAIR-1374: page review and re-judging -----------------------------------------------------
+
+const snapshot = (title, digest = title) => ({ title, aria: `- heading "${title}" [level=1]`, truncated: false, inventory: { fields: [] }, image: "/9j/4AAQ", image_type: "image/jpeg", digest });
+const review = (criterion, page, state = page.title) => ({
+  kind: "review",
+  index: 0,
+  target: "document",
+  html: "",
+  context: "",
+  name: page.title,
+  ask: `Question ${criterion}?`,
+  findings: [],
+  criterion,
+  state,
+  page,
+  fingerprint: `${criterion}|${page.digest}`,
+});
+
+test("MAIR-1374: the page review judges every remaining criterion of a page in one request", async () => {
+  const client = fakeClient();
+  const good = snapshot("Projets");
+  const broken = snapshot("Cassée");
+  const items = [review("8.6", good), review("10.6", good), review("4.1", good), review("8.6", broken), { ...review("8.6", good, "copie"), fingerprint: "8.6|Projets" }];
+  const { verdicts, stats } = await judge(items, { client, model: "claude-sonnet-5-5", cache: { version: 1, verdicts: {} } });
+  assert.equal(client.requests.length, 2, "one request per page, a state rendering the same page shares it");
+  const [first] = client.requests;
+  assert.equal(first.system[0].text, REVIEW_PROMPT);
+  assert.deepEqual(first.system[0].cache_control, { type: "ephemeral" });
+  const sent = JSON.parse(first.messages[0].content[0].text);
+  assert.deepEqual(sent.criteria.map((c) => c.id), ["8.6", "10.6", "4.1"]);
+  assert.equal(sent.criteria[0].question, "Question 8.6?");
+  assert.equal(sent.page.digest, undefined, "the digest is for the fingerprint only");
+  assert.ok(first.messages[0].content.some((b) => b.type === "image"), "the page screenshot is attached once");
+  assert.equal(stats.elements, 4);
+  const ai = proposals(items, verdicts);
+  assert.equal(ai["8.6"].proposal, "invalidated");
+  assert.equal(ai["8.6"].invalid[0].reason, "raison 8.6");
+  assert.equal(ai["10.6"].proposal, "validated");
+  assert.equal(ai["4.1"].proposal, "not_applicable");
+});
+
+test("MAIR-1374: a run without change makes no request; an invalid verdict is judged again at another revision", async () => {
+  const cache = { version: 1, verdicts: {} };
+  const items = [review("8.6", snapshot("Cassée")), review("8.6", snapshot("Projets")), item("6.1", "Cliquez ici")];
+  await judge(items, { client: fakeClient(), model: "claude-sonnet-5-5", cache, revision: "aaa" });
+  assert.equal(cache.verdicts["8.6|Cassée"].revision, "aaa");
+  const same = fakeClient();
+  await judge(items, { client: same, model: "claude-sonnet-5-5", cache, revision: "aaa" });
+  assert.equal(same.requests.length, 0, "same revision: everything from the cache");
+  const next = fakeClient();
+  const { stats } = await judge(items, { client: next, model: "claude-sonnet-5-5", cache, revision: "bbb" });
+  assert.equal(stats.judged, 2, "the two invalid verdicts, not the valid one");
+  assert.equal(next.requests.length, 2);
+  assert.equal(cache.verdicts["8.6|Cassée"].revision, "bbb");
+  assert.equal(needsJudging(undefined, ""), true);
+  assert.equal(needsJudging({ verdict: "invalid" }, ""), false, "without a revision an invalid verdict stays cached");
+  assert.equal(needsJudging({ verdict: "uncertain", revision: "a" }, "b"), false);
+  assert.equal(aiSettings({ ANTHROPIC_API_KEY: "k", RGAA_REVISION: " abc " }).revision, "abc");
 });

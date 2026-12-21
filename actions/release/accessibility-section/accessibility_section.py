@@ -4,7 +4,8 @@
 Appends to the release notes a section built from the `report.json` the `rgaa` gate of
 promote-prod wrote (tests/a11y): CI rate, criteria to review, the invalidated criteria with the
 pages (states) and elements that fail, and the criteria whose status changed since the previous
-prod release (its `rgaa-report.json` asset). The section is in French, like the release journal:
+prod release (its `rgaa-report.json` asset). Since MAIR-1374 the rate of a version 2 report is the
+complete one (checks and AI verdicts), and the criteria the AI invalidated list its explanation. The section is in French, like the release journal:
 it is read by the team and the mentors.
 
 Never fails the release: an unreadable report gives a one-line warning section, an unreadable
@@ -25,7 +26,7 @@ MAX_STATES = 5        # pages listed per invalidated criterion
 MAX_ELEMENTS = 5      # elements listed per invalidated criterion
 MAX_TEXT = 160        # characters of a selector or message
 STATUS_LABELS = {'validated': 'validé', 'invalidated': 'invalidé', 'to_review': 'à vérifier',
-                 'to review': 'à vérifier'}
+                 'to review': 'à vérifier', 'not_applicable': 'non applicable'}
 
 
 def load(path):
@@ -45,7 +46,7 @@ def load(path):
 
 def status(criterion):
     value = str(criterion.get('status', '')).replace(' ', '_')
-    return value if value in ('validated', 'invalidated', 'to_review') else 'to_review'
+    return value if value in ('validated', 'invalidated', 'to_review', 'not_applicable') else 'to_review'
 
 
 def code(text):
@@ -81,8 +82,17 @@ def first_line(message):
     return ''
 
 
+def ai_failures(criterion):
+    """Elements the AI found invalid (MAIR-1374), as failures: the check is the AI, the message its reason."""
+    ai = criterion.get('ai') if isinstance(criterion.get('ai'), dict) else {}
+    return [{'state': f.get('state'), 'target': f.get('target'), 'check': 'IA', 'message': f.get('reason', '')}
+            for f in ai.get('invalid') or [] if isinstance(f, dict)]
+
+
 def invalidated_lines(criterion):
     failures = [f for f in criterion.get('failures') or [] if isinstance(f, dict)]
+    if not failures and criterion.get('decided_by') == 'ai':
+        failures = ai_failures(criterion)
     states = []
     for f in failures:
         s = str(f.get('state', '?'))
@@ -134,18 +144,35 @@ def section(report, previous, previous_tag=''):
     to_review = int(rate.get('to_review', 0))
     value, minimum = rate.get('value'), rate.get('min')
     lines = [HEADING, '']
-    if validated + invalidated:
+    if rate.get('mode') == 'complete':
+        # MAIR-1374: every applicable criterion, decided by the checks or by the AI.
+        counted = validated + invalidated + to_review
+        if counted:
+            lines.append(f'- Taux de conformité (tests automatiques et verdicts IA) : **{value} %** ({validated} critère(s) '
+                         f'validé(s) sur {counted} applicable(s) ; seuil de la porte : {minimum} %).')
+            lines.append(f'- Critères décidés par les tests : {int(rate.get("decided_by_ci", 0))} ; par l\'IA, avec une '
+                         f'explication : {int(rate.get("decided_by_ai", 0))}.')
+        else:
+            lines.append('- Taux de conformité : aucun critère applicable.')
+        lines.append(f'- Critères non approuvés (IA incertaine ou sans verdict) : {to_review} ; '
+                     f'non applicables : {int(rate.get("not_applicable", 0))}.')
+    elif validated + invalidated:
         lines.append(f'- Taux de conformité mesuré en CI : **{value} %** ({validated} critère(s) validé(s) '
                      f'sur {validated + invalidated} décidé(s) automatiquement ; seuil de la porte : {minimum} %).')
     else:
         lines.append('- Taux de conformité mesuré en CI : aucun critère décidé automatiquement.')
-    lines.append(f'- Critères à vérifier manuellement : {to_review}.')
+    if rate.get('mode') != 'complete':
+        lines.append(f'- Critères à vérifier manuellement : {to_review}.')
     states = [s for s in report.get('states') or [] if isinstance(s, dict)]
     if states:
         reached = sum(1 for s in states if s.get('reached'))
         lines.append(f'- Pages testées : {reached} sur {len(states)}.')
-    lines.append('- Ce taux ne vaut pas audit : seuls les critères vérifiables automatiquement sont '
-                 'comptés, le rapport complet est joint (`rgaa-report.json`).')
+    if rate.get('mode') == 'complete':
+        lines.append('- Ce taux ne vaut pas audit : les verdicts de l\'IA sont des propositions motivées, le rapport '
+                     'complet est joint (`rgaa-report.json`).')
+    else:
+        lines.append('- Ce taux ne vaut pas audit : seuls les critères vérifiables automatiquement sont '
+                     'comptés, le rapport complet est joint (`rgaa-report.json`).')
 
     failing = sorted((c for c in report['criteria'] if isinstance(c, dict) and status(c) == 'invalidated'),
                      key=lambda c: criterion_key(c.get('id')))

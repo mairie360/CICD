@@ -201,8 +201,16 @@ prompt per criterion with `cache_control`, `fallbacks: "default"` only on the mo
 `FALLBACK_MODELS`, verdict cache by fingerprint in `/ai-cache/verdicts.json` (`RGAA_AI_CACHE`),
 errors/refusals → uncertain and not cached, but every request failing throws: a configuration
 problem must not look like hundreds of uncertain verdicts; `ANTHROPIC_WORKSPACE_ID` → the
-`anthropic-workspace-id` header, for keys not scoped to a workspace). Proposals and `estimated_rate` live in
-`report.ai` and never touch `report.rate`. No `ANTHROPIC_API_KEY` → skipped. `ai.test.mjs`
+`anthropic-workspace-id` header, for keys not scoped to a workspace). Complete rate (MAIR-1374, the gate by default): every criterion
+that is not `full` has a `why` and an `ai` mode in `criteria.yaml`; the element kinds above, or the page review
+(`ai: review`, `reviewSnapshot` / `reviewItems` in `extract.mjs`, one request per page digest judging every remaining
+criterion with its `ask`, verdicts `valid` / `invalid` / `uncertain` / `not_applicable`). `run.mjs` `decide` gives each
+criterion `status` (gating), `ci_status`, `decided_by`; `computeCompleteRate` = validated / (validated + invalidated +
+to_review), rounded down; `RGAA_RATE=ci` gates on the CI rate (`report.ci_rate`). Invalid verdicts judged at another
+`RGAA_REVISION` are judged again (`needsJudging`). No `ANTHROPIC_API_KEY` → the AI part is skipped and its criteria are
+not approved. `accessibility_dev` of `frontend-cicd.yml` runs the engine on main before `release-dev`
+(`rgaa_dev_gate`: report / enforce / off); `components.mjs --lib` (front-libs, `rgaa_require_components`) requires every
+exported component of the lib in a state. Docs: README "RGAA complete rate", `docs/fr/taux-rgaa-complet.md`. `ai.test.mjs`
 mocks the client; no test calls the real API.
 
 ## GDPR inventory gate (`tests/gdpr/`, MAIR-285, epic MAIR-284)

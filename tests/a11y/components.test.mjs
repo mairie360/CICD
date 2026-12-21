@@ -77,3 +77,29 @@ test("MAIR-318: main adds lib_components to report.json and the summary, and nev
   assert.equal(main([src, join(report, "nothing")]), 0);
   assert.equal(main([]), 2);
 });
+
+test("MAIR-1374: the lib's exported components must each be shown by a state", async () => {
+  const { exportedComponents, libCoverage, main: run } = await import("./components.mjs");
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "lib-"));
+  mkdirSync(join(dir, "src", "entries"), { recursive: true });
+  writeFileSync(join(dir, "src", "index.tsx"), "export { Button } from './components/Button';\nexport { ButtonPresets } from './components/ButtonPresets';\nexport { mairie360LogoSrc } from './logo';\nexport type { ButtonProps } from './components/Button';\n");
+  writeFileSync(join(dir, "src", "entries", "shell.ts"), "'use client';\nexport { Sidebar, Header as AppHeader, type SidebarItem } from '../components/Sidebar';\nexport { useToast } from '../components/Toast';\n");
+  assert.deepEqual(exportedComponents(join(dir, "src")), ["AppHeader", "Button", "Sidebar"]);
+  assert.deepEqual(libCoverage(join(dir, "src"), [{ components: ["Button", "SaveButton"] }]).missing, ["AppHeader", "Sidebar"]);
+  const report = join(dir, "report");
+  mkdirSync(report);
+  const write = (components) => writeFileSync(join(report, "report.json"), JSON.stringify({ states: [{ id: "a", components }] }));
+  write(["Button"]);
+  assert.equal(run(["--lib", join(dir, "src"), report]), 0, "report only without --require");
+  assert.equal(run(["--lib", join(dir, "src"), report, "--require"]), 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(report, "report.json"), "utf8")).exported_components.missing, ["AppHeader", "Sidebar"]);
+  write(["AppHeader", "Button", "Sidebar"]);
+  assert.equal(run(["--lib", join(dir, "src"), report, "--require"]), 0);
+  writeFileSync(join(report, "report.json"), JSON.stringify({ states: [{ id: "a", components: ["AppHeader", "Button"] }], components: { without_element: ["Sidebar"] } }));
+  assert.equal(run(["--lib", join(dir, "src"), report, "--require"]), 0, "a component without an element of its own is not required");
+  write([]);
+  assert.equal(run(["--lib", join(dir, "src"), report, "--require"]), 1, "no marker at all is a failure");
+});
