@@ -200,15 +200,19 @@ jobs:
         if: failure()
         uses: ./cicd-repo/actions/integration/container-logs
 
-  security_tests:
-    name: Dynamic Security Tests (OWASP ZAP)
+  # [CHANGEMENT] MAIR-1491: ZAP then k6 in ONE job. They were two jobs, so a promotion held two of the
+  # organisation's 20 runners (a whole-platform `promote-all` held dozens) and other pipelines queued
+  # behind them. One runner now plays both in a row: a failed ZAP scan does not skip k6 (one run, both
+  # reports), the job still fails when either fails. Do not split it again.
+  security_performance_tests:
+    name: Security (OWASP ZAP) and performance (k6) tests
     if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
     needs: resolve
     runs-on: ubuntu-latest
-    # 60 min for the BFF and API stacks, 25 for the fronts. The single business API
-    # (MAIR-1233) scans one pass per module (server, core, project, calendar, message,
-    # elearning) in a row, about 2-3 min each: 15 min cut it off (MAIR-1391).
-    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
+    # What the two jobs had alone, added: 60 + 60 min for the BFF and API stacks (the single business API scans
+    # one pass per module, about 2-3 min each, then loads one, about 4 min each: MAIR-1391), two 15 min
+    # step timeouts + the checkouts for the fronts.
+    timeout-minutes: ${{ inputs.stack == 'fronts' && 40 || 120 }}
     permissions:
       contents: read
       packages: read
@@ -254,49 +258,29 @@ jobs:
           node_auth_token: ${{ secrets.GITHUB_TOKEN }}
           target_image: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
 
-      - name: Dump container logs
+      # A failed or killed ZAP step can leave containers behind: read them, then start k6 on a clean
+      # Docker host (the final dump below only sees what k6 leaves).
+      - name: Dump container logs (ZAP)
         if: failure()
         uses: ./cicd-repo/actions/integration/container-logs
 
-  performance_tests:
-    name: Isolated Performance Tests (k6)
-    if: inputs.stack == 'apis' || inputs.stack == 'bffs' || inputs.stack == 'fronts'
-    needs: resolve
-    runs-on: ubuntu-latest
-    # Same bounds as the ZAP job: the single business API runs one k6 pass per module
-    # (about 4 min each), so the API stacks get the BFFs' 60 min (MAIR-1391).
-    timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      - name: Log in to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Checkout CICD Tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: mairie360/CICD
-          ref: ${{ inputs.cicd_version }}
-          path: cicd-repo
+      - name: Clear the Docker host between ZAP and k6
+        if: ${{ !cancelled() }}
+        run: |
+          docker ps -aq | xargs -r docker rm -f
+          docker network prune -f
+          docker volume prune -f
 
       # No step timeout, like the BFF step: the job timeout bounds the stack.
       - name: Run Performance Tests via Docker Compose (APIs)
-        if: inputs.stack == 'apis'
+        if: ${{ !cancelled() && inputs.stack == 'apis' }}
         uses: ./cicd-repo/actions/performance/apis
         with:
           image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
           memory_budget_mib: ${{ inputs.perf_memory_budget_mib }}
 
       - name: Run Performance Tests via Docker Compose (BFFs)
-        if: inputs.stack == 'bffs'
+        if: ${{ !cancelled() && inputs.stack == 'bffs' }}
         uses: ./cicd-repo/actions/performance/bffs
         with:
           image_ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
@@ -305,7 +289,7 @@ jobs:
           memory_budget_mib: ${{ inputs.perf_memory_budget_mib }}
 
       - name: Run Performance Tests via Docker Compose (fronts)
-        if: inputs.stack == 'fronts'
+        if: ${{ !cancelled() && inputs.stack == 'fronts' }}
         timeout-minutes: 15
         uses: ./cicd-repo/actions/performance/fronts
         with:
@@ -363,7 +347,7 @@ jobs:
 
   promote:
     name: Release Staging
-    needs: [resolve, integration_tests, security_tests, performance_tests, e2e_tests]
+    needs: [resolve, integration_tests, security_performance_tests, e2e_tests]
     # The gates of the other stacks are skipped; every gate that ran must have passed: a failed
     # `integration_tests` (an API or BFF collection, MAIR-262) is a 'failure' here and blocks it.
     # [CHANGEMENT] MAIR-1007: skipped in a dry run, so no Staging / Prod approval is requested.
@@ -434,6 +418,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
+          skip_unchanged: "true"
 
       - name: Publish OpenAPI (BFFs)
         if: inputs.stack == 'bffs' && steps.promote_openapi.outputs.published != 'true'
@@ -444,12 +429,13 @@ jobs:
           version: ${{ needs.resolve.outputs.rc_version }}
           dist_tag: staging
           spec_file: ${{ inputs.openapi_spec_path }}
+          skip_unchanged: "true"
 
 
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
-    needs: [resolve, integration_tests, security_tests, performance_tests, e2e_tests, promote]
+    needs: [resolve, integration_tests, security_performance_tests, e2e_tests, promote]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CICD Tools

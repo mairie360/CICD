@@ -1,0 +1,73 @@
+# [NOUVEAU] MAIR-1488: deletes the GitHub Actions caches nobody will read again, so that the 10 GB
+# quota of a repository holds the caches of main instead of stale ones (GitHub evicts at random
+# past the quota, the cache of main included). Called by each repo from a small workflow:
+#
+#   name: Cache cleanup
+#   on:
+#     pull_request:
+#       types: [closed]
+#     schedule:
+#       - cron: "23 4 * * *"
+#     workflow_dispatch:
+#       inputs:
+#         dry_run:
+#           type: boolean
+#           default: true
+#   permissions:
+#     contents: read
+#   jobs:
+#     cleanup:
+#       permissions:
+#         contents: read
+#         actions: write
+#         pull-requests: read
+#       uses: mairie360/CICD/.github/workflows/cache-cleanup.yml@vX.Y.Z
+#       with:
+#         cicd_version: vX.Y.Z
+#         dry_run: ${{ inputs.dry_run || false }}
+#
+# A closed pull request deletes the caches of its refs; any other event runs the daily cleanup
+# (closed pull requests, and all but the most recent cache of each job on every other ref). The
+# code of the pull request is never checked out: only the actions of this repository are.
+name: Cache cleanup
+
+on:
+  workflow_call:
+    inputs:
+      cicd_version:
+        required: true
+        type: string
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+        description: "List what would be deleted, delete nothing"
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    name: Delete the stale caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Delete the stale caches
+        uses: ./cicd-repo/actions/maintenance/cache-cleanup
+        with:
+          pr_number: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.number || '' }}
+          dry_run: ${{ inputs.dry_run }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}

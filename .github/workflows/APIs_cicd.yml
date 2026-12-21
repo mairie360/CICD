@@ -302,6 +302,7 @@ jobs:
           cargo_target_cache: ${{ inputs.cargo_target_cache }}
 
       # [CHANGEMENT] MAIR-1270: X.Y.Z-dev.N, the version of the image (was 0.0.0-dev-<sha7>).
+      # [CHANGEMENT] MAIR-815: published only when the contract changed; the package embeds openapi.json.
       - name: Publish OpenAPI
         uses: ./cicd-repo/actions/release/publish-openapi-rust
         with:
@@ -310,6 +311,8 @@ jobs:
           version: ${{ needs.dev_version.outputs.version }}
           dist_tag: dev
           spec_file: ${{ runner.temp }}/openapi/openapi.json
+          # [NOUVEAU] MAIR-815: no new version when the contract did not change.
+          skip_unchanged: "true"
 
 
   # Opt-in gates on the image just released. They do not delay it, but a failure turns

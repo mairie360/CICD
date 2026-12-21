@@ -59,12 +59,12 @@ class MainGatesTest(unittest.TestCase):
 
     def test_every_gate_is_cancelled_by_the_next_push_without_cancelling_its_siblings(self):
         groups = []
-        for name in ('integration_tests', 'security_tests', 'performance_tests'):
+        for name in ('integration_tests', 'security_performance_tests'):
             concurrency = self.jobs[name]['concurrency']
             self.assertIs(concurrency['cancel-in-progress'], True, name)
             groups.append(concurrency['group'])
             self.assertNotIn('strategy', self.jobs[name], name)
-        self.assertEqual(len(set(groups)), 3)
+        self.assertEqual(len(set(groups)), 2)
 
     def test_it_runs_the_same_gate_actions_as_the_staging_promotion(self):
         staging = load('promote-staging.yml')['jobs']
@@ -72,7 +72,7 @@ class MainGatesTest(unittest.TestCase):
         def actions(jobs, name):
             return [step['uses'] for step in jobs[name]['steps'] if step.get('uses', '').startswith('./')]
 
-        for name in ('integration_tests', 'security_tests', 'performance_tests'):
+        for name in ('integration_tests', 'security_performance_tests'):
             self.assertEqual(actions(self.jobs, name), actions(staging, name), name)
             self.assertEqual(self.jobs[name].get('timeout-minutes'), staging[name].get('timeout-minutes'), name)
 
@@ -81,6 +81,67 @@ class MainGatesTest(unittest.TestCase):
             self.assertNotIn('continue-on-error', job, name)
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step, name)
+
+
+class MergedZapK6JobTest(unittest.TestCase):
+    """MAIR-1491: ZAP then k6 in one job, so a run holds one runner for both."""
+
+    WORKFLOWS_WITH_GATES = ('promote-staging.yml', 'main-gates.yml')
+
+    def steps(self, name):
+        return load(name)['jobs']['security_performance_tests']['steps']
+
+    def test_zap_and_k6_are_one_job_never_two_again(self):
+        for name in self.WORKFLOWS_WITH_GATES:
+            jobs = load(name)['jobs']
+            self.assertIn('security_performance_tests', jobs, name)
+            self.assertNotIn('security_tests', jobs, name)
+            self.assertNotIn('performance_tests', jobs, name)
+            self.assertNotIn('strategy', jobs['security_performance_tests'], name)
+
+    def test_each_stack_plays_zap_then_k6_in_that_order(self):
+        for name in self.WORKFLOWS_WITH_GATES:
+            uses = [s['uses'] for s in self.steps(name) if s.get('uses', '').startswith('./cicd-repo/actions/')]
+            for stack in ('apis', 'bffs', 'fronts'):
+                order = [u for u in uses if u.endswith('/security/' + stack) or u.endswith('/performance/' + stack)]
+                self.assertEqual(order, ['./cicd-repo/actions/security/' + stack,
+                                         './cicd-repo/actions/performance/' + stack], (name, stack))
+
+    def test_k6_still_runs_when_zap_failed_but_not_when_the_run_is_cancelled(self):
+        for name in self.WORKFLOWS_WITH_GATES:
+            for step in self.steps(name):
+                if step.get('uses', '').startswith('./cicd-repo/actions/performance/'):
+                    self.assertIn('!cancelled()', step['if'], name)
+                if step.get('uses', '').startswith('./cicd-repo/actions/security/'):
+                    self.assertNotIn('always()', step['if'], name)
+
+    def test_the_logs_of_a_failed_zap_are_read_before_the_host_is_cleared(self):
+        for name in self.WORKFLOWS_WITH_GATES:
+            steps = self.steps(name)
+            names = [s['name'] for s in steps]
+            dump = names.index('Dump container logs (ZAP)')
+            clear = names.index('Clear the Docker host between ZAP and k6')
+            first_k6 = min(i for i, s in enumerate(steps) if s.get('uses', '').startswith('./cicd-repo/actions/performance/'))
+            self.assertLess(dump, clear, name)
+            self.assertLess(clear, first_k6, name)
+            self.assertEqual(steps[dump]['if'], 'failure()', name)
+            self.assertEqual(steps[-1]['name'], 'Dump container logs', name)
+            self.assertEqual(steps[-1]['if'], 'failure()', name)
+
+    def test_the_job_is_bounded_by_the_two_old_budgets_added(self):
+        for name in self.WORKFLOWS_WITH_GATES:
+            job = load(name)['jobs']['security_performance_tests']
+            self.assertEqual(job['timeout-minutes'], "${{ inputs.stack == 'fronts' && 40 || 120 }}", name)
+            for step in job['steps']:
+                if step.get('uses', '').startswith('./cicd-repo/actions/') and 'fronts' not in step['uses']:
+                    self.assertNotIn('timeout-minutes', step, name)
+
+    def test_the_staging_promotion_waits_for_and_is_notified_of_the_merged_job(self):
+        jobs = load('promote-staging.yml')['jobs']
+        for name in ('promote', 'notify-cicd-failure'):
+            self.assertIn('security_performance_tests', jobs[name]['needs'], name)
+            self.assertNotIn('security_tests', jobs[name]['needs'], name)
+            self.assertNotIn('performance_tests', jobs[name]['needs'], name)
 
 
 class SupersededPushTest(unittest.TestCase):
@@ -106,7 +167,7 @@ class SupersededPushTest(unittest.TestCase):
         self.assertEqual(self.newest('def', 'abc'), 'newest=false')
 
     def test_every_gate_waits_for_the_check(self):
-        for name in ('integration_tests', 'security_tests', 'performance_tests'):
+        for name in ('integration_tests', 'security_performance_tests'):
             self.assertEqual(self.jobs[name]['needs'], 'latest', name)
             self.assertIn("needs.latest.outputs.newest == 'true'", self.jobs[name]['if'], name)
             self.assertNotIn('always()', self.jobs[name]['if'], name)

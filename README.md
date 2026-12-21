@@ -140,7 +140,7 @@ The steps of every job live in composite actions sorted by check type, then by s
 | `actions/dependencies/<stack>` | toolchain setup, install, dependency audit where the stack runs one (`audit: 'true'` for the BFF / front `security_audit` jobs) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
 | `actions/lint/<stack>` | lint command | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
 | `actions/build/<stack>` | build and its artifacts | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib` |
-| `actions/unit-tests/<stack>` | tests and the Codecov upload; `terraform`: fmt, init without backend, validate, `terraform test` of one root (MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib`, `db`, `terraform` |
+| `actions/unit-tests/<stack>` | tests and the Codecov upload, narrowed to the impacted tests on a pull request to main (`scope`, MAIR-1485, see below); `terraform`: fmt, init without backend, validate, `terraform test` of one root (MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `bffs-lib`, `front-lib`, `db`, `terraform` |
 | `actions/integration/<stack>` | integration tests against the dev image (`bffs` replays the repo's newman collection, MAIR-262: junit summary in the job summary + `newman-report-<package_name>` artifact); `container-logs` is the log dump shared by every job that starts a Docker stack; `frontend-isolated-qa` holds `target.py` of `frontend-isolated-qa.yml` | `apis`, `bffs`, `fronts` |
 | `actions/security/<stack>` | stack-specific security check: OWASP ZAP (`apis`, `bffs`, `fronts`), `cargo audit` + `cargo deny` (`back-lib`), npm audit + typecheck (`front-lib`), Trivy IaC misconfiguration scan (`terraform`, MAIR-617) | `apis`, `bffs`, `fronts`, `back-lib`, `front-lib`, `terraform` |
 | `actions/security/semgrep`, `actions/security/gitleaks` | cross-stack SAST and secret scan (pinned Docker images), `security_sast` job of every workflow but the fronts' | all but `fronts` |
@@ -150,6 +150,7 @@ The steps of every job live in composite actions sorted by check type, then by s
 | `actions/e2e/<stack>` | Playwright user journeys of a front on its `docker-compose-e2e.yml` stack, gate of `promote-staging.yml` (MAIR-1400) and of `promote-prod.yml` (MAIR-602) | `fronts` |
 | `actions/release/` | `docker-release`, `semantic-tag`, `publish-openapi-rust`, `publish-openapi-typescript`, `promote-openapi` (MAIR-999), `release-folder` (database), `docker-manual-build`, `frontend-dev-exception` (`check_policy.py` of `frontend-dev-exception.yml`) | — |
 | `actions/promote/` | `resolve` (commit promoted and its checks), `next-version` (semantic-release dry run on a commit behind main's tip), used by `promote-staging.yml` / `promote-prod.yml` (MAIR-494) | — |
+| `actions/maintenance/cache-cleanup` | deletes the stale GitHub Actions caches (`cache-cleanup.yml`, MAIR-1488) | all |
 | `actions/notify/cicd-failure` | n8n notification of a failed run | all |
 
 A job therefore reads as: checkout, checkout of this repo into `cicd-repo/`, then
@@ -158,6 +159,51 @@ step timeouts stay on the workflow steps (a composite step cannot take `timeout-
 jobs that did not use this repo before MAIR-493 only check out `actions/`
 (`sparse-checkout: actions`), so that the consumer's tools (`eslint .`, jest, cargo, Docker build
 contexts) never see this repo's files.
+
+## Impacted unit tests on pull requests (`actions/unit-tests/scope`, MAIR-1485)
+
+A pull request to `main` only runs the unit tests its diff can change. `scope.py` (standard
+library) compares the merge commit of the pull request with its first parent (the base branch it
+was merged onto; the event's `base.sha` when the checkout is not a merge commit) and picks one
+mode, written to the job summary:
+
+| Mode | When | What runs |
+| --- | --- | --- |
+| `full` | push to `main`, any other event; a lockfile, the test or CI configuration, or a file no package owns changed; the detection failed | the usual command (`cargo cov`, `npm test`) **with** its coverage threshold |
+| `partial` | the diff only touches some packages / source files | Rust (`apis`, `back-lib`): `cargo llvm-cov -p <package>…` on the changed workspace packages and every workspace package that depends on them (`cargo metadata`, normal, dev and build dependencies), with the arguments of the repo's `cov` alias minus `--workspace` and the `--fail-under-*` thresholds. Node (`bffs`, `bffs-lib`): the repo's `jest …` test script with `--findRelatedTests <changed files> --coverageThreshold {}` |
+| `none` | only files no test reads changed (`*.md`, `docs/`, images, `renovate.json`, Gitleaks / git ignore files…) | no test, no upload |
+
+Files that always run everything: `.github/`, `codecov.yml`; Rust: `Cargo.lock`, the root
+`Cargo.toml`, `.cargo/`, `rust-toolchain*`; Node: the root `package.json`, `package-lock.json`,
+`.npmrc`, `jest.config.*`, `jest.setup.*`, `tsconfig*.json`, Babel / SWC configuration. A change
+that impacts every workspace package is a `full` run too. A Node partial run needs `npm test` to be
+a plain `jest …` call (no `&&`, no `--watch`); any other script runs everything. Jest relates the
+files itself through its dependency graph (`--findRelatedTests`, rather than `--changedSince`,
+which would need the git history of the pull request in a shallow checkout).
+
+A partial run checks no global threshold (false on a subset): `main` still runs everything with the
+threshold. Its report is uploaded to Codecov under the flag `impacted`, so that `codecov/patch`
+still judges the changed lines; full runs upload under the flag `full`. A consumer that wants
+`codecov/project` to keep measuring the whole repository on a partial pull request reads the
+`full` flag only and carries it forward from the base commit:
+
+```yaml
+coverage:
+  status:
+    project:
+      default:
+        flags: [full]
+flag_management:
+  individual_flags:
+    - name: full
+      carryforward: true
+```
+
+Without it, `codecov/project` of a partial pull request reads the impacted report only. The fronts
+(`unit-tests/fronts`) and `front-lib` keep running every test: narrowing them needs changes to each
+front's test scripts (separate ticket). Tests: `python3 -m unittest discover -s
+actions/unit-tests/scope/tests` (in `lint.yml`: a crate, its dependents, a lockfile, docs only, a
+merge commit diff, the wiring of the four actions).
 
 ## Semgrep SAST (`actions/security/semgrep`)
 
@@ -265,6 +311,12 @@ through the same action:
 
 `dev` runs in the main pipeline of the four stack workflows; `staging` and `prod` run in
 `promote-staging.yml` / `promote-prod.yml` (see the next section).
+
+The layer cache of the dev build lives in GHCR, as the `buildcache` tag of each image (MAIR-1488;
+`type=registry`, `mode=max`, `ignore-error=true`), no longer in the GitHub Actions cache, whose
+10 GB per repository it filled. A cache that cannot be read or written only makes a cold build,
+never a failed release. `buildcache` is no prerelease tag: `resolve`, `prune-prerelease-tags` and
+the image updater of Deploiment (`allowTags`) never read it.
 
 ### Compiled Rust dependencies between two `Cargo.lock` (MAIR-1490)
 
@@ -374,7 +426,7 @@ workflow per environment, each calling a reusable workflow of this repo. No imag
 | --- | --- | --- |
 | Commit | `sha` input, else main's newest commit (release journal / `[skip ci]` commits left out) | `sha` input, else main's newest commit released on staging |
 | Refused unless | its `X.Y.Z-dev.N` image exists (both images for the database) and the main run of the commit has a green `release-dev` and no failed job | its `X.Y.Z-rc.N` image exists, and every internal pin of the commit is published and reproducible (`verify-pins`, MAIR-1005) |
-| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP and k6 (APIs, BFFs, fronts) on `<image>@<dev digest>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
+| Gates | integration tests (APIs; BFFs since MAIR-262, newman collection), ZAP then k6 in one job (APIs, BFFs, fronts; a failed ZAP still runs k6, either failure blocks, MAIR-1491) on `<image>@<dev digest>` | Liquibase release folder and GDPR inventory (database, MAIR-491, MAIR-285); end-to-end journeys (fronts, MAIR-602) on `<image>@<staging digest>`; RGPD / RGAA plug in here (MAIR-604, MAIR-317/319) |
 | Environment | `Staging` | `Prod` |
 | Publishes | `X.Y.Z-rc.N` / `staging`, `@mairie360/<name>-openapi@X.Y.Z-rc.N` (dist-tag `staging`) | git tag `v<version>` + GitHub release on the commit, `<version>` / `latest`, OpenAPI `<version>`; then the obsolete `-dev.*` / `-rc.*` tags are pruned |
 
@@ -466,8 +518,8 @@ for the pin to install.
 ### Gates on every main push (`main_gates`)
 
 With `main_gates: true`, `APIs_cicd.yml` and `frontend-cicd.yml` call `main-gates.yml` after
-`release-dev`: integration (APIs, BFFs), ZAP and k6 on `<image>@<dev digest>`, one ZAP / k6 job per
-module, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
+`release-dev`: integration (APIs, BFFs), then ZAP and k6 in one job (ZAP then k6 on the same runner,
+MAIR-1491) on `<image>@<dev digest>`, against the neighbours' `dev` images. Without the input the pipeline is unchanged. A BFF
 built by `APIs_cicd.yml` also passes `gates_stack: bffs`, the `stack` of its `promote-staging.yml`.
 
 ```yaml
@@ -511,6 +563,18 @@ In the main pipeline of the APIs the spec is generated once, by the `build` job 
 `openapi-spec` artifact; the release build it used to make was never used, the Dockerfile compiles
 the image), and read by `gdpr_contract` and by the dev publication (`spec_file` input of
 `publish-openapi-rust`).
+
+An OpenAPI package is published only when its contract changes (MAIR-815). The package carries
+the spec the service exported, unchanged, as `@mairie360/<name>-openapi/openapi.json` (the fronts
+read it instead of rebuilding a document from the orval output), and `contractHash` in its
+`package.json`: the sha256 of the spec in canonical JSON together with the package format, the
+pinned orval version (`orval_version`, 8.54.0) and, for the APIs, their `orval.config.js`. The
+dev publication (`skip_unchanged: 'true'`) publishes nothing when the package of the `dev`
+dist-tag has the same hash, and `promote-openapi` publishes nothing when the package of `staging`
+/ `latest` has it: a release of a service whose contract did not change gives its consumers no
+version to bump. Such a commit has no package of its own; its promotion takes the newest package of
+the same stage at or below its version (the one its dev run kept). A changed contract, or another
+orval version, publishes a new version as before.
 
 Both runs take a lock per repo and target (`concurrency: promote-<repo>-<target>`, in the caller),
 and only run on `main`. A promotion creates no commit (the release journal
@@ -573,6 +637,50 @@ Dockerfile). Now:
   `security_sast` and `test`, and builds the image once. A build error still fails the pipeline
   before anything is pushed. Pull requests keep the `build` check.
 - BFFs keep their `build` job: it produces the OpenAPI spec the release publishes.
+
+### Cleanup of the GitHub Actions caches (`cache-cleanup.yml`, MAIR-1488)
+
+The cache quota of a repository is 10 GB and GitHub only evicts the caches unused for 7 days, or
+the oldest past the quota, the cache of `main` included. The Rust and `node_modules` keys change
+with every lockfile (Renovate), so the stale caches used to fill the quota. Each repo calls:
+
+```yaml
+name: Cache cleanup
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    uses: mairie360/CICD/.github/workflows/cache-cleanup.yml@vX.Y.Z
+    with:
+      cicd_version: vX.Y.Z
+      dry_run: ${{ inputs.dry_run || false }}
+```
+
+- A closed pull request deletes the caches of its refs (`refs/pull/<n>/merge`, `/head`). A pull
+  request of a fork gets a read-only token: the deletions are refused with a warning and the
+  daily run deletes them.
+- The daily run (any other event) deletes the caches of every closed pull request and, on every
+  other ref, keeps the most recent cache of each job (the key without its trailing hashes) and
+  deletes the others; a refused deletion fails it.
+- Only `v0-rust-*` (Swatinem/rust-cache), `node-cache-*` (setup-node) and `node-modules-*`
+  (`dependencies/node-install`) are touched, never a BuildKit cache nor any other one (AI verdict
+  caches). `dry_run` lists what would be deleted (job summary) and deletes nothing.
+- The code of the pull request is never checked out; the job gets `actions: write` and
+  `pull-requests: read` only.
 
 ### Nightly rehearsal of the gates (`nightly-gates.yml`, MAIR-1008)
 

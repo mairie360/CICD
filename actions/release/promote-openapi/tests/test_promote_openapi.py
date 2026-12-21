@@ -1,7 +1,8 @@
-"""promote_openapi.py against a fake `npm` backed by a folder registry (MAIR-999).
+"""promote_openapi.py against a fake `npm` backed by a folder registry (MAIR-999, MAIR-815).
 
 The promotions used to regenerate the OpenAPI package (`cargo open_api` compiled the whole API in
-the promote job); they now republish the package release-dev published for the commit.
+the promote job); they now republish the package release-dev published for the commit, and only
+when the target dist-tag holds another contract.
 """
 import io
 import json
@@ -17,45 +18,21 @@ ACTION = Path(__file__).parents[1]
 SCRIPT = ACTION / 'promote_openapi.py'
 WORKFLOWS = Path(__file__).parents[4] / '.github' / 'workflows'
 
-# Registry = $REGISTRY/<name with / as __>/<version>.tgz (+ .tag). Every call is logged.
-FAKE_NPM = r'''#!/usr/bin/env python3
-import os, shutil, sys, tarfile, json
-from pathlib import Path
-args = sys.argv[1:]
-with open(os.environ['NPM_LOG'], 'a') as log:
-    log.write(' '.join(args) + '\n')
-registry = Path(os.environ['REGISTRY'])
-if os.environ.get('NPM_BROKEN'):
-    print('npm error code E401 Unable to authenticate', file=sys.stderr); sys.exit(1)
-def split(spec):
-    name, _, version = spec.rpartition('@')
-    return registry / name.replace('/', '__') / (version + '.tgz')
-cmd = args[0]
-if cmd == 'view':
-    path = split(args[1])
-    if not path.exists():
-        print('npm error code E404 404 Not Found', file=sys.stderr); sys.exit(1)
-    print(json.dumps(path.name[:-4]))
-elif cmd == 'pack':
-    path = split(args[1])
-    if not path.exists():
-        print('npm error code ETARGET No matching version found', file=sys.stderr); sys.exit(1)
-    dest = Path(args[args.index('--pack-destination') + 1])
-    shutil.copy(path, dest / 'pkg.tgz')
-    print('[]')
-elif cmd == 'publish':
-    pkg = Path(args[1])
-    manifest = json.loads((pkg / 'package.json').read_text())
-    out = registry / manifest['name'].replace('/', '__')
-    out.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(out / (manifest['version'] + '.tgz'), 'w:gz') as tar:
-        tar.add(pkg, arcname='package')
-    (out / (manifest['version'] + '.tag')).write_text(args[args.index('--tag') + 1])
-else:
-    sys.exit(2)
-'''
+# Shared fake npm (folder registry, dist-tags, every call logged).
+FAKE_NPM = (ACTION.parents[1] / 'lib' / 'tests' / 'fake_npm.py').read_text()
 
 NAME = '@mairie360/project-api-openapi'
+
+
+HASH_A = 'sha256:' + 'a' * 64
+HASH_B = 'sha256:' + 'b' * 64
+
+
+def set_tag(path, tag):
+    tags_file = path.parent / 'dist-tags.json'
+    tags = json.loads(tags_file.read_text()) if tags_file.exists() else {}
+    tags[tag] = path.name[:-4]
+    tags_file.write_text(json.dumps(tags))
 
 
 def make_tarball(path, manifest, files, extra_member=None):
@@ -117,7 +94,7 @@ class PromoteOpenapiTest(unittest.TestCase):
         self.publish_source()
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.outputs(), {'published': 'true'})
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'true', 'version': '1.4.1-rc.3'})
         target = self.package('1.4.1-rc.3')
         self.assertTrue(target.exists())
         self.assertEqual(target.with_suffix('.tag').read_text(), 'staging')
@@ -134,7 +111,7 @@ class PromoteOpenapiTest(unittest.TestCase):
     def test_missing_source_reports_false_so_the_caller_regenerates(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.outputs(), {'published': 'false'})
+        self.assertEqual(self.outputs(), {'published': 'false', 'republished': 'false', 'version': ''})
         self.assertIn('::warning', result.stdout)
         self.assertNotIn('publish', self.log.read_text())
 
@@ -143,8 +120,97 @@ class PromoteOpenapiTest(unittest.TestCase):
         make_tarball(self.package('1.4.1-rc.3'), {'name': NAME, 'version': '1.4.1-rc.3'}, {})
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.outputs(), {'published': 'true'})
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'false', 'version': '1.4.1-rc.3'})
         self.assertNotIn('pack', self.log.read_text())
+
+    # MAIR-815: the contract did not change since the package `staging` points at.
+    def publish(self, version, contract, tag=None, files=None):
+        path = self.package(version)
+        manifest = {'name': NAME, 'version': version}
+        if contract:
+            manifest['contractHash'] = contract
+        make_tarball(path, manifest, files or {'openapi.json': '{"openapi":"3.1.0"}'})
+        if tag:
+            set_tag(path, tag)
+        return path
+
+    def test_same_contract_as_staging_publishes_nothing(self):
+        self.publish('1.4.1-dev.3', HASH_A)
+        self.publish('1.4.0-rc.7', HASH_A, tag='staging')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'false', 'version': '1.4.0-rc.7'})
+        self.assertFalse(self.package('1.4.1-rc.3').exists())
+        self.assertNotIn('publish', self.log.read_text())
+
+    def test_changed_contract_is_republished(self):
+        self.publish('1.4.1-dev.3', HASH_B)
+        self.publish('1.4.0-rc.7', HASH_A, tag='staging')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'true', 'version': '1.4.1-rc.3'})
+        with tarfile.open(self.package('1.4.1-rc.3')) as tar:
+            manifest = json.load(tar.extractfile('package/package.json'))
+            self.assertEqual(tar.extractfile('package/openapi.json').read().decode(), '{"openapi":"3.1.0"}')
+        self.assertEqual(manifest['contractHash'], HASH_B)
+        self.assertEqual(manifest['version'], '1.4.1-rc.3')
+
+    def test_a_package_without_contract_hash_on_the_tag_never_counts_as_the_same(self):
+        self.publish('1.4.1-dev.3', HASH_A)
+        self.publish('1.4.0-rc.7', None, tag='staging')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs()['republished'], 'true')
+
+    def test_a_commit_that_reused_a_dev_package_promotes_that_contract(self):
+        # 1.4.1-dev.3 was never published: its contract equalled 1.4.1-dev.1's, the newest dev
+        # package before it. A later dev package (dev.5) is not its contract.
+        self.publish('1.4.1-dev.1', HASH_B, files={'openapi.json': '{"openapi":"3.1.0","info":{"title":"one"}}'})
+        self.publish('1.4.1-dev.5', HASH_A, tag='dev')
+        self.publish('1.4.0-rc.7', HASH_A, tag='staging')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'true', 'version': '1.4.1-rc.3'})
+        with tarfile.open(self.package('1.4.1-rc.3')) as tar:
+            manifest = json.load(tar.extractfile('package/package.json'))
+        self.assertEqual(manifest['contractHash'], HASH_B)
+        self.assertIn('was not published (contract unchanged)', result.stdout)
+
+    def test_a_reused_package_whose_contract_is_already_on_staging_publishes_nothing(self):
+        self.publish('1.4.1-dev.1', HASH_A)
+        self.publish('1.4.1-rc.1', HASH_A, tag='staging')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'false', 'version': '1.4.1-rc.1'})
+
+    def test_prod_reuses_the_rc_package_of_an_unchanged_staging_promotion(self):
+        self.publish('1.4.1-rc.1', HASH_B)
+        self.publish('1.4.0', HASH_A, tag='latest')
+        result = self.run_script(FROM_VERSION='1.4.1-rc.3', TO_VERSION='1.4.1', DIST_TAG='latest')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'true', 'version': '1.4.1'})
+        self.assertEqual(self.package('1.4.1').with_suffix('.tag').read_text(), 'latest')
+
+    def test_prod_with_the_contract_of_latest_publishes_nothing(self):
+        self.publish('1.4.1-rc.3', HASH_A)
+        self.publish('1.4.0', HASH_A, tag='latest')
+        result = self.run_script(FROM_VERSION='1.4.1-rc.3', TO_VERSION='1.4.1', DIST_TAG='latest')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs(), {'published': 'true', 'republished': 'false', 'version': '1.4.0'})
+        self.assertFalse(self.package('1.4.1').exists())
+
+    def test_an_older_package_without_contract_hash_is_never_taken_as_the_reused_one(self):
+        # Published before MAIR-815: every commit had its own package then, so a missing one is
+        # really missing and the caller regenerates it.
+        self.publish('1.4.1-dev.1', None)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs()['published'], 'false')
+
+    def test_a_package_of_the_other_stage_is_never_the_reused_one(self):
+        self.publish('1.4.1-rc.1', HASH_A)
+        result = self.run_script()
+        self.assertEqual(self.outputs()['published'], 'false')
 
     def test_registry_errors_fail_instead_of_falling_back(self):
         self.publish_source()
