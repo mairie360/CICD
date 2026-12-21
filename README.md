@@ -318,6 +318,27 @@ The layer cache of the dev build lives in GHCR, as the `buildcache` tag of each 
 never a failed release. `buildcache` is no prerelease tag: `resolve`, `prune-prerelease-tags` and
 the image updater of Deploiment (`allowTags`) never read it.
 
+### Compiled Rust dependencies between two `Cargo.lock` (MAIR-1490)
+
+A Rust image builds its dependencies in a layer of their own, reused while `Cargo.lock` does not
+change. Renovate changes it at almost every merge, and the layer was then compiled from scratch
+(about 3 minutes). The Dockerfiles of the Rust services seed that layer from a BuildKit cache
+mount, `--mount=type=cache,id=<id>,target=/cargo-target-cache`, and copy their `target/` back into
+it. With `cargo_target_cache: <id>` (input of `APIs_cicd.yml`, forwarded to `docker-release`), a
+`release-dev` whose `Cargo.lock` has no saved cache yet restores the newest one of an earlier
+`Cargo.lock` from the Actions cache, injects it into the builder (`buildkit-cache-dance`, pinned by
+SHA, its utility image by digest), and saves the mount under the new `Cargo.lock` after the build:
+only the crates whose version changed are compiled again. When the cache of this `Cargo.lock`
+exists, nothing is restored nor saved (the dependency layer comes from the layer cache). One cache
+is about 750 MB compressed (2.5 GB on disk for Mairie360_API, measured); its key starts with
+`v0-rust-docker_target-`, so the cleanup of MAIR-1488 keeps only the newest on `main`. The
+Dockerfile empties the mount above 4 GiB, so stale versions never pile up in it.
+
+```yaml
+    with:
+      cargo_target_cache: mairie360-api-target   # the id of the Dockerfile's cache mount
+```
+
 ### Semver versions from dev to prod (MAIR-1270)
 
 The services (APIs, BFFs, fronts, database) carry one semver version from dev to prod, instead of

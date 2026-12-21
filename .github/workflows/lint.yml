@@ -89,6 +89,10 @@ jobs:
       - name: Test the pull request smoke of the APIs
         run: python3 -m unittest discover -s actions/integration/apis/tests -v
 
+      # MAIR-1490: the cargo target cache of docker-release (Rust images).
+      - name: Test the cargo target cache of docker-release
+        run: python3 -m unittest discover -s actions/release/docker-release/tests -v
+
       - name: Test the weekly scan of the published images
         run: python3 -m unittest discover -s actions/security/image-scan/tests -v
 

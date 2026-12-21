@@ -41,6 +41,12 @@ on:
         type: boolean
         default: false
         description: "Run the integration, ZAP and k6 gates on every main push, after release-dev"
+      # [NOUVEAU] MAIR-1490: compiled dependencies kept from one Cargo.lock to the next.
+      cargo_target_cache:
+        required: false
+        type: string
+        default: ""
+        description: "Id of the BuildKit cache mount that holds `target/` in the repo's Dockerfile (`--mount=type=cache,id=<this>,target=/cargo-target-cache`): release-dev restores it when Cargo.lock changed, so only the bumped crates are compiled again. Empty: off"
       # [NOUVEAU] MAIR-1440: smoke of the integration stack on pull requests.
       pr_smoke:
         required: false
@@ -293,6 +299,7 @@ jobs:
           package_name: ${{ inputs.package_name }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           scan_fail_on_findings: ${{ inputs.image_scan_fail_on_findings }}
+          cargo_target_cache: ${{ inputs.cargo_target_cache }}
 
       # [CHANGEMENT] MAIR-1270: X.Y.Z-dev.N, the version of the image (was 0.0.0-dev-<sha7>).
       # [CHANGEMENT] MAIR-815: published only when the contract changed; the package embeds openapi.json.
