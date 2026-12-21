@@ -295,12 +295,13 @@ class ApiStackTimeoutTest(unittest.TestCase):
         following = re.search(r'\n  [a-z_-]+:\n', text[start + 1:])
         return text[start:start + 1 + following.start()] if following else text[start:]
 
-    def test_api_zap_and_k6_steps_have_no_step_timeout_and_a_60_min_job(self):
+    def test_api_zap_and_k6_steps_have_no_step_timeout_and_a_120_min_job(self):
+        # MAIR-1491: ZAP then k6 in one job, the two 60 min budgets added.
         text = (ROOT / '.github' / 'workflows' / 'promote-staging.yml').read_text()
-        for job_name, action in (('security_tests', 'security/apis'), ('performance_tests', 'performance/apis')):
-            with self.subTest(job=job_name):
-                body = self.job(text, job_name)
-                self.assertTrue("timeout-minutes: ${{ inputs.stack == 'fronts' && 25 || 60 }}" in body)
+        body = self.job(text, 'security_performance_tests')
+        self.assertTrue("timeout-minutes: ${{ inputs.stack == 'fronts' && 40 || 120 }}" in body)
+        for action in ('security/apis', 'performance/apis'):
+            with self.subTest(action=action):
                 step = body[body.rindex('- name:', 0, body.index(action)):body.index(action)]
                 self.assertFalse('timeout-minutes' in step, '{} keeps a step timeout'.format(action))
 
