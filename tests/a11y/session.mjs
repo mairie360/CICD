@@ -47,7 +47,11 @@ export function sessionCookie(scope, userName, now = Date.now(), env = process.e
   }
   const token = privateKey ? signSessionJwt(claims, privateKey) : signJwt(claims, secret);
   // A `__Host-` / `__Secure-` cookie is refused by the browser unless it is Secure; Chromium keeps a Secure cookie
-  // on http://localhost, the origin a stack using such names opens.
+  // on http://localhost, the origin a stack using such names opens. Playwright rewrites a cookie given by `url`
+  // with `secure = (protocol === "https:")`, which would drop the flag on http://localhost and make Chromium
+  // answer "Invalid cookie fields" (MAIR-1374): such a cookie is given as a domain / path pair instead.
   const secure = /^__(Host|Secure)-/.test(cookie);
-  return { name: cookie, value: token, url: scope.target, httpOnly: true, sameSite: "Strict", ...(secure ? { secure } : {}) };
+  const base = { name: cookie, value: token, httpOnly: true, sameSite: "Strict" };
+  if (secure) return { ...base, domain: new URL(scope.target).hostname, path: "/", secure };
+  return { ...base, url: scope.target };
 }

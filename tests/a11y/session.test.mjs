@@ -83,3 +83,25 @@ test("MAIR-1287 a __Host- session cookie is added Secure, so the browser keeps i
   assert.equal(sessionCookie(scope("__Secure-session"), "agent", 1_000_000_000_000, {}).secure, true);
   assert.equal("secure" in sessionCookie(scope("accessToken"), "agent", 1_000_000_000_000, {}), false, "other names are unchanged");
 });
+
+test("MAIR-1374: a __Host- cookie is a Secure domain / path pair, so Playwright keeps its Secure flag on http://localhost", () => {
+  const scope = {
+    target: "http://localhost:5000",
+    session: { jwt_secret: 'b"secret"', cookie: "__Host-accessToken" },
+    users: { agent: { id: 2, role: "user" } },
+  };
+  const cookie = sessionCookie(scope, "agent", 1_000_000_000_000, {});
+  assert.equal(cookie.name, "__Host-accessToken");
+  assert.equal(cookie.secure, true);
+  assert.equal(cookie.domain, "localhost");
+  assert.equal(cookie.path, "/");
+  // Playwright refuses a cookie with both a url and a domain, and overwrites `secure` when a url is given.
+  assert.equal(cookie.url, undefined);
+});
+
+test("MAIR-1374: a plain cookie keeps the url form", () => {
+  const scope = { target: "http://localhost:5000", session: { jwt_secret: 'b"secret"' }, users: { agent: { id: 2, role: "user" } } };
+  const cookie = sessionCookie(scope, "agent", 1_000_000_000_000, {});
+  assert.equal(cookie.url, "http://localhost:5000");
+  assert.equal(cookie.secure, undefined);
+});
