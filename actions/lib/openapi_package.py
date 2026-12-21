@@ -220,7 +220,8 @@ def publish(env, userconfig):
     stray = package_dir / '.npmrc'
     if stray.exists():
         stray.unlink()
-    result = npm(['publish', str(package_dir), '--access', 'restricted', '--tag', inputs['dist_tag']], userconfig)
+    # npm reads a bare name ("generated") as a registry package, not as this folder: pass an absolute path.
+    result = npm(['publish', str(package_dir.resolve()), '--access', 'restricted', '--tag', inputs['dist_tag']], userconfig)
     if result.returncode != 0:
         raise Failed('npm publish {}@{} failed: {}'.format(inputs['name'], inputs['version'],
                                                           (result.stderr or result.stdout).strip()))
