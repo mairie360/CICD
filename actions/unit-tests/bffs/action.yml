@@ -20,24 +20,59 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # [NOUVEAU] MAIR-1485: a pull request to main only runs the tests its diff can change
+    # (actions/unit-tests/scope/scope.py): `full` (push to main, any other event, a lockfile or the
+    # test / CI configuration changed, detection failed) keeps the command below and its coverage
+    # threshold; `partial` runs the impacted tests without the threshold, false on a subset; `none`
+    # (no code file changed) runs no test.
+    - name: Scope of the unit tests
+      id: scope
+      shell: bash
+      env:
+        PR_TO_MAIN: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        SCOPE: ${{ github.action_path }}/../scope/scope.py
+      run: |
+        if [ "$PR_TO_MAIN" = true ]; then
+          python3 "$SCOPE" node --base "$BASE_SHA" --github-output "$GITHUB_OUTPUT" \
+            --command-file "$RUNNER_TEMP/unit-test-command"
+        else
+          python3 "$SCOPE" node --force-full "not a pull request to main" --github-output "$GITHUB_OUTPUT"
+        fi
+
     # [CHANGEMENT] MAIR-1009: node_modules comes from the cache keyed on package-lock.json and the
     # Node version; `npm ci` only runs when it changed.
     - name: Install dependencies (cached)
+      if: steps.scope.outputs.mode != 'none'
       uses: ./cicd-repo/actions/dependencies/node-install
       with:
         node_version: ${{ inputs.node_version }}
         npm_scope: ${{ inputs.npm_scope }}
         node_auth_token: ${{ inputs.node_auth_token }}
 
+    - name: Run the impacted tests (no coverage threshold)
+      if: steps.scope.outputs.mode == 'partial'
+      shell: bash
+      run: |
+        mapfile -d '' command < "$RUNNER_TEMP/unit-test-command"
+        printf 'Running:'; printf ' %q' "${command[@]}"; echo
+        "${command[@]}"
+
     - shell: bash
       run: npm test
+      if: steps.scope.outputs.mode == 'full'
 
     - name: Upload Coverage to Codecov
-      if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      # [CHANGEMENT] MAIR-1485: nothing to upload when no test ran. A partial run uploads the report of
+      # the impacted tests under the flag `impacted`, so that `codecov/patch` still judges the changed
+      # lines; a full run uploads under `full`, the flag the consumers' `codecov/project` should read
+      # (carried forward from the base on a partial run, see README "Impacted unit tests").
+      if: steps.scope.outputs.mode != 'none' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
       with:
         token: ${{ inputs.codecov_token }}
         files: coverage/lcov.info
         # [CHANGEMENT] MAIR-467: Codecov only reports coverage, so an outage on its side (expired
         # certificate on 2026-10-05) must not fail the job and block the release.
+        flags: ${{ steps.scope.outputs.mode == 'partial' && 'impacted' || 'full' }}
         fail_ci_if_error: false

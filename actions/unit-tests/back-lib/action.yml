@@ -17,7 +17,28 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # [NOUVEAU] MAIR-1485: a pull request to main only runs the tests its diff can change
+    # (actions/unit-tests/scope/scope.py): `full` (push to main, any other event, a lockfile or the
+    # test / CI configuration changed, detection failed) keeps the command below and its coverage
+    # threshold; `partial` runs the impacted tests without the threshold, false on a subset; `none`
+    # (no code file changed) runs no test.
+    - name: Scope of the unit tests
+      id: scope
+      shell: bash
+      env:
+        PR_TO_MAIN: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        SCOPE: ${{ github.action_path }}/../scope/scope.py
+      run: |
+        if [ "$PR_TO_MAIN" = true ]; then
+          python3 "$SCOPE" rust --base "$BASE_SHA" --github-output "$GITHUB_OUTPUT" \
+            --command-file "$RUNNER_TEMP/unit-test-command"
+        else
+          python3 "$SCOPE" rust --force-full "not a pull request to main" --github-output "$GITHUB_OUTPUT"
+        fi
+
     - name: Setup Rust
+      if: steps.scope.outputs.mode != 'none'
       uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         components: llvm-tools-preview
@@ -25,11 +46,13 @@ runs:
     # MAIR-1002: only `main` writes the cache. A pull request cache (refs/pull/<n>/merge) cannot be read by
     # any other run but counts against the 10 GB quota, so each pull request evicted the `main` caches.
     - name: Rust Cache
+      if: steps.scope.outputs.mode != 'none'
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Install cargo-llvm-cov
+      if: steps.scope.outputs.mode != 'none'
       uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
 
     # [CHANGEMENT] MAIR-467: the tests run once. `cargo llvm-cov` runs them and writes
@@ -38,7 +61,16 @@ runs:
     # [CHANGEMENT] MAIR-1441: the coverage threshold is enforced. A library that defines a `cov` alias
     # (`.cargo/config.toml`, `--fail-under-lines`, writes `codecov.json`) runs it, as the APIs do; one that
     # does not yet gets the same pass with `--fail-under-lines <min_lines>`.
+    - name: Run the impacted tests (no coverage threshold)
+      if: steps.scope.outputs.mode == 'partial'
+      shell: bash
+      run: |
+        mapfile -d '' command < "$RUNNER_TEMP/unit-test-command"
+        printf 'Running:'; printf ' %q' "${command[@]}"; echo
+        "${command[@]}"
+
     - name: Run Rust Tests & Generate Coverage
+      if: steps.scope.outputs.mode == 'full'
       shell: bash
       env:
         MIN_LINES: ${{ inputs.min_lines }}
@@ -51,11 +83,16 @@ runs:
         fi
 
     - name: Envoyer à Codecov
-      if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      # [CHANGEMENT] MAIR-1485: nothing to upload when no test ran. A partial run uploads the report of
+      # the impacted tests under the flag `impacted`, so that `codecov/patch` still judges the changed
+      # lines; a full run uploads under `full`, the flag the consumers' `codecov/project` should read
+      # (carried forward from the base on a partial run, see README "Impacted unit tests").
+      if: steps.scope.outputs.mode != 'none' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
       with:
         token: ${{ inputs.codecov_token }}
         files: codecov.json
         # [CHANGEMENT] MAIR-467: a Codecov outage (expired certificate on 2026-10-05) must not
         # block the release; the threshold is enforced by the test step above (MAIR-1441), not by Codecov.
+        flags: ${{ steps.scope.outputs.mode == 'partial' && 'impacted' || 'full' }}
         fail_ci_if_error: false
