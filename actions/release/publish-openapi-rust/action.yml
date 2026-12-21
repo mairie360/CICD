@@ -26,6 +26,28 @@ inputs:
     required: false
     default: "false"
     description: "'true': do nothing when this version of the package is already published"
+  # [NOUVEAU] MAIR-815: orval is pinned, its version (and the repo's orval.config.js) are part of
+  # the contract hash.
+  orval_version:
+    required: false
+    default: "8.54.0"
+    description: "Exact orval version generating the client"
+  # [NOUVEAU] MAIR-815: publish nothing when the package of `dist_tag` holds the same contract.
+  skip_unchanged:
+    required: false
+    default: "false"
+    description: "'true': no new version when the contract (and the generator) did not change"
+
+outputs:
+  published:
+    description: "'true' when this run published a new version"
+    value: ${{ steps.decide.outputs.publish }}
+  version:
+    description: "Version carrying the contract: the new one, or the one kept when the contract did not change"
+    value: ${{ steps.decide.outputs.version }}
+  contract_hash:
+    description: "Hash of the contract (contractHash of the package)"
+    value: ${{ steps.decide.outputs.contract_hash }}
 
 runs:
   using: "composite"
@@ -37,28 +59,14 @@ runs:
       with:
         node-version: "24"
 
-    - shell: bash
+    - name: Prepare the spec
+      shell: bash
       env:
         SPEC_FILE: ${{ inputs.spec_file }}
-        # [CHANGEMENT] Les entrées passent par l'environnement, jamais interpolées dans le script
-        # (injection de template : une valeur attaquante s'exécuterait comme du shell).
-        PACKAGE_NAME: ${{ inputs.package_name }}
-        PACKAGE_VERSION: ${{ inputs.version }}
-        NPM_TOKEN: ${{ inputs.token }}
-        DIST_TAG: ${{ inputs.dist_tag }}
-        SKIP_EXISTING: ${{ inputs.skip_existing }}
-        REPO_OWNER: ${{ github.repository_owner }}
       run: |
-        # [CHANGEMENT] Ajout de 'set -e' pour faire échouer le workflow immédiatement
-        # en cas d'erreur dans le script bash (évite les publications partielles).
         set -e
-
-        ORG=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
-        SAFE_NAME=$(echo "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')
-
         # 1. Nettoyer tout ancien build pour éviter les résidus
         rm -rf ./generated
-        mkdir -p ./generated
 
         # 2. The spec: the one given (MAIR-999), else generated from Rust. orval.config.js of the
         #    APIs reads ./openapi.json.
@@ -75,35 +83,51 @@ runs:
         else
           cargo open_api > openapi.json
         fi
-
-        # [CHANGEMENT] Suppression du 'npm install orval -D' à chaque run qui ralentit l'action.
-        # Utilisation de 'npx -y orval' pour exécuter l'outil proprement sans installation locale superflue.
-        npx -y orval
-
-        # 5. Créer le package.json directement DANS generated
-        cat <<EOF > generated/package.json
-        {
-          "name": "@${ORG}/${SAFE_NAME}-openapi",
-          "version": "${PACKAGE_VERSION}",
-          "main": "./index.ts",
-          "types": "./index.ts",
-          "dependencies": {
-            "axios": "^1.0.0"
-          },
-          "publishConfig": {
-            "registry": "https://npm.pkg.github.com"
-          }
-        }
-        EOF
-
-        # 6. Configuration NPM locale au dossier de publication
-        echo "@${ORG}:registry=https://npm.pkg.github.com" > generated/.npmrc
-        echo "//npm.pkg.github.com/:_authToken=${NPM_TOKEN}" >> generated/.npmrc
-
-        # 7. PUBLICATION : L'étape cruciale
-        cd generated
-        if [ "$SKIP_EXISTING" = "true" ] && npm view "@${ORG}/${SAFE_NAME}-openapi@${PACKAGE_VERSION}" version > /dev/null 2>&1; then
-          echo "@${ORG}/${SAFE_NAME}-openapi@${PACKAGE_VERSION} is already published: nothing to do."
-          exit 0
+        if [ ! -f orval.config.js ]; then
+          echo "::error::orval.config.js not found at the root of the repository"
+          exit 1
         fi
-        npm publish --access restricted --tag "$DIST_TAG"
+
+    # [NOUVEAU] MAIR-815: hash of the contract, compared with the package of the dist-tag.
+    - name: Compare the contract with the published one
+      id: decide
+      shell: bash
+      env:
+        PACKAGE_NAME: ${{ inputs.package_name }}
+        VERSION: ${{ inputs.version }}
+        DIST_TAG: ${{ inputs.dist_tag }}
+        SPEC_FILE: openapi.json
+        ORVAL_VERSION: ${{ inputs.orval_version }}
+        ORVAL_CONFIG: orval.config.js
+        GENERATOR_LABEL: publish-openapi-rust
+        SKIP_EXISTING: ${{ inputs.skip_existing }}
+        SKIP_UNCHANGED: ${{ inputs.skip_unchanged }}
+        NODE_AUTH_TOKEN: ${{ inputs.token }}
+        SCRIPT: ${{ github.action_path }}/../../lib/openapi_package.py
+      run: python3 -I "$SCRIPT" decide
+
+    # [CHANGEMENT] orval is pinned (MAIR-815): `npx -y orval` took the latest release.
+    - name: Generate the client
+      if: steps.decide.outputs.publish == 'true'
+      shell: bash
+      env:
+        ORVAL_VERSION: ${{ inputs.orval_version }}
+      run: npx -y "orval@${ORVAL_VERSION}"
+
+    # [CHANGEMENT] MAIR-815: package.json (with contractHash) and the spec itself (openapi.json)
+    # are written next to the orval output, then published.
+    - name: Publish the package
+      if: steps.decide.outputs.publish == 'true'
+      shell: bash
+      env:
+        PACKAGE_NAME: ${{ inputs.package_name }}
+        VERSION: ${{ inputs.version }}
+        DIST_TAG: ${{ inputs.dist_tag }}
+        SPEC_FILE: openapi.json
+        ORVAL_VERSION: ${{ inputs.orval_version }}
+        ORVAL_CONFIG: orval.config.js
+        GENERATOR_LABEL: publish-openapi-rust
+        PACKAGE_DIR: generated
+        NODE_AUTH_TOKEN: ${{ inputs.token }}
+        SCRIPT: ${{ github.action_path }}/../../lib/openapi_package.py
+      run: python3 -I "$SCRIPT" publish

@@ -403,6 +403,8 @@ jobs:
           version: ${{ needs.dev_version.outputs.version }}
           dist_tag: dev
           spec_file: ./openapi-spec.json
+          # [NOUVEAU] MAIR-815: no new version when the contract did not change.
+          skip_unchanged: "true"
 
 
   # [NOUVEAU] MAIR-291: the responses of the OpenAPI contract carry no credentials column of the

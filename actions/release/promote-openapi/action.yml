@@ -2,8 +2,9 @@ name: "Promote an OpenAPI package"
 description: >-
   Republishes the OpenAPI contract package of a commit (published by release-dev, or by the
   staging promotion) under the version and dist-tag of the promotion, without regenerating it
-  (MAIR-999). Output `published` is 'false' when the source version does not exist: the caller
-  then falls back to publish-openapi-rust / publish-openapi-typescript.
+  (MAIR-999). Nothing is published when the package of the target dist-tag already carries the
+  same contract (MAIR-815). Output `published` is 'false' when the source version does not exist:
+  the caller then falls back to publish-openapi-rust / publish-openapi-typescript.
 
 inputs:
   package_name:
@@ -27,6 +28,12 @@ outputs:
   published:
     description: "'true' when the version is published, 'false' when the source package is missing"
     value: ${{ steps.promote.outputs.published }}
+  republished:
+    description: "'true' only when this run published a new version (MAIR-815)"
+    value: ${{ steps.promote.outputs.republished }}
+  version:
+    description: "Version carrying the commit's contract under the dist-tag (the kept one when it did not change)"
+    value: ${{ steps.promote.outputs.version }}
 
 runs:
   using: "composite"
