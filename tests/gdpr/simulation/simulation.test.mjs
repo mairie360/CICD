@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseInventory } from "../inventory.mjs";
-import { parseAccepted } from "./accepted.mjs";
+import { acceptanceOf, parseAccepted } from "./accepted.mjs";
 import { review } from "./ai.mjs";
 import { main as analyzeMain } from "./analyze.mjs";
 import { contentSampleSql, erasureSql, retentionSql } from "./db.mjs";
@@ -46,6 +46,37 @@ test("accepted risks need a fingerprint, a reason, a date and an author", () => 
     "risks[0]: date must be YYYY-MM-DD",
     "risks[0]: author is required",
   ]);
+});
+
+test("MAIR-1468: a scope is a table and a column, never next to a fingerprint nor listed twice", () => {
+  const meta = "reason: ok, date: 2026-12-22, author: Quentin";
+  const risks = (...entries) => parseAccepted(`version: 1\nrisks:\n${entries.map((e) => `  - {${e}}\n`).join("")}`);
+  const valid = risks(`scope: {table: users_audit_log, column: new_data}, ${meta}`, `fingerprint: 0123456789abcdef01234567, ${meta}`);
+  assert.deepEqual(valid.errors, []);
+  assert.deepEqual([...valid.scopes.keys()], ["users_audit_log.new_data"]);
+  assert.deepEqual([...valid.accepted.keys()], ["0123456789abcdef01234567"]);
+
+  assert.deepEqual(risks(`fingerprint: 0123456789abcdef01234567, scope: {table: a, column: b}, ${meta}`).errors, ["risks[0]: give either a fingerprint or a scope, not both"]);
+  const twice = risks(`scope: {table: a, column: b}, ${meta}`, `scope: {table: a, column: b}, ${meta}`);
+  assert.deepEqual(twice.errors, ["risks[1]: scope a.b is listed twice"]);
+  assert.equal(twice.scopes.size, 0, "an invalid file accepts nothing");
+  for (const scope of ["{table: a}", "{table: a, column: '*'}", "{table: a, column: b, kind: log}", "a.b", "null", "{table: a.b, column: c}"]) {
+    assert.deepEqual(risks(`scope: ${scope}, ${meta}`).errors, ["risks[0]: scope must be { table, column }, two database names (no wildcard)"], scope);
+  }
+  assert.deepEqual(risks("scope: {table: a, column: b}").errors, [
+    "risks[0]: reason is required",
+    "risks[0]: date must be YYYY-MM-DD",
+    "risks[0]: author is required",
+  ]);
+});
+
+test("MAIR-1468: a scope only accepts the database findings of its column", () => {
+  const scopes = new Map([["users_audit_log.new_data", { reason: "ok", date: "2026-12-22", author: "Quentin" }]]);
+  const finding = { fingerprint: "f", kind: "database", where: "users_audit_log.new_data" };
+  assert.equal(acceptanceOf(finding, { scopes }).rule, "scope users_audit_log.new_data");
+  assert.equal(acceptanceOf({ ...finding, where: "users_audit_log.previous_data" }, { scopes }), null);
+  for (const kind of ["log", "trace", "console", "storage"]) assert.equal(acceptanceOf({ ...finding, kind }, { scopes }), null, kind);
+  assert.equal(acceptanceOf(finding, { scopes, accepted: new Map([["f", { reason: "r", date: "d", author: "a" }]]) }).rule, "fingerprint");
 });
 
 test("the database checks skip the kept columns and the password", () => {
@@ -140,6 +171,40 @@ test("a high AI risk blocks unless accepted, and the cache gives the same verdic
   const cache = { version: 1, answers: {} };
   const first = await review([{ fingerprint: "a", kind: "log", where: "x", text: "body" }], { client, model: "m", cache });
   assert.equal(first.verdicts.get("a").risk, "high");
+});
+
+test("MAIR-1468: a scope still accepts a column whose value changed, never a persona value", async () => {
+  seed = 4;
+  const personas = generatePersonas(1, 0, random);
+  const dir = mkdtempSync(join(tmpdir(), "gdpr-sim-scope-"));
+  const client = {
+    beta: { messages: { parse: async (request) => ({
+      stop_reason: "end_turn",
+      usage: {},
+      parsed_output: { verdicts: JSON.parse(request.messages[0].content).map((i) => ({ id: i.id, risk: i.text.includes("status") ? "high" : "none", justification: "fixture" })) },
+    }) } },
+  };
+  const env = { ANTHROPIC_API_KEY: "test", GDPR_AI_CACHE: join(dir, "cache.json") };
+  const run = async (content, risk, log = "core-1  | ok\n") => {
+    writeRun(dir, personas, { log });
+    mkdirSync(join(dir, "db"), { recursive: true });
+    writeFileSync(join(dir, "db", "content.sql.json"), JSON.stringify([{ table_name: "users_audit_log", column_name: "new_data", value: content }]));
+    writeFileSync(join(dir, "accepted.yaml"), `version: 1\nrisks:\n  - {${risk}, reason: audit trail, date: 2026-12-22, author: test}\n`);
+    const code = await analyzeMain([dir, join(dir, "report"), join(dir, "accepted.yaml")], { env, client, log: () => {} });
+    return { code, report: JSON.parse(readFileSync(join(dir, "report", "report.json"), "utf8")), summary: readFileSync(join(dir, "report", "summary.md"), "utf8") };
+  };
+  const scope = "scope: {table: users_audit_log, column: new_data}";
+  const before = await run('{"status": "active"}', scope);
+  assert.equal(before.code, 0);
+  assert.match(before.summary, /high, accepted by scope users_audit_log\.new_data \(test, 2026-12-22\)/);
+  const { fingerprint } = before.report.findings.find((f) => f.kind === "database");
+  assert.equal((await run('{"status": "active"}', `fingerprint: ${fingerprint}`)).code, 0);
+
+  const changed = '{"status": "active", "service": "roads"}';
+  assert.equal((await run(changed, `fingerprint: ${fingerprint}`)).code, 1, "a new column reopens a risk accepted by fingerprint");
+  assert.equal((await run(changed, scope)).code, 0, "the scope still accepts it");
+  assert.equal((await run(changed, "scope: {table: users_audit_log, column: previous_data}")).code, 1, "another column is not accepted");
+  assert.equal((await run(changed, scope, `core-1  | login failed for ${personas[0].values.email}\n`)).code, 1, "a persona value in a log always blocks");
 });
 
 test("the driver plays the journey per persona and the erase steps for the erased ones", async () => {
