@@ -1,0 +1,34 @@
+name: "Declare a released version"
+description: >
+  MAIR-1473: tells the versions repository (mairie360/App_versions) that an image was published, with one
+  `repository_dispatch` (`service-version`) per image. The workflow of that repository checks the payload
+  and commits the version to envs/<environment>/versions.yaml, which Argo CD reads: no image-updater, no pull
+  request. Any refusal of GitHub's API fails the step: an image published but not declared must be seen.
+
+inputs:
+  versions_repository:
+    description: "owner/name of the versions repository"
+    required: true
+  token:
+    description: "Token limited to that repository (contents: write, what repository_dispatch asks for)"
+    required: true
+  environment:
+    description: "Environment the version is for (only dev is fed by the services)"
+    required: false
+    default: "dev"
+  images:
+    description: "One `<image name> <version> <sha256 digest>` per line (e.g. `auth-api 1.4.2-dev.7 sha256:...`)"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Declare the versions
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        VERSIONS_REPOSITORY: ${{ inputs.versions_repository }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        IMAGES: ${{ inputs.images }}
+        SCRIPT: ${{ github.action_path }}/declare_version.py
+      run: python3 "$SCRIPT"

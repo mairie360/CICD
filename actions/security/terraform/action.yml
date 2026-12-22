@@ -7,6 +7,10 @@ description: >-
   `fail_on_findings` is 'false'; a scan error (any exit code but 0 / 42) always fails.
 
 inputs:
+  path:
+    description: "Directory to scan, relative to the workspace"
+    required: false
+    default: "."
   severity:
     description: "Comma-separated Trivy severities that count as findings"
     required: false
@@ -29,6 +33,7 @@ runs:
       shell: bash
       env:
         TRIVY_IMAGE: ${{ inputs.trivy_image }}
+        SCAN_PATH: ${{ inputs.path }}
         SEVERITY: ${{ inputs.severity }}
         FAIL_ON_FINDINGS: ${{ inputs.fail_on_findings }}
       run: |
@@ -52,7 +57,7 @@ runs:
             --skip-version-check \
             --exit-code 42 \
             "${ignore_args[@]}" \
-            . || code=$?
+            "$SCAN_PATH" || code=$?
         if [ "$code" -eq 0 ]; then
           exit 0
         fi

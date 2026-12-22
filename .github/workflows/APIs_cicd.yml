@@ -58,7 +58,18 @@ on:
         type: string
         default: "apis"
         description: "Stack of the main gates: apis | bffs (a BFF built by this workflow passes bffs, like in promote-staging)"
+      # [NOUVEAU] MAIR-1473: dev versions declared to a repository that Argo CD reads.
+      versions_repository:
+        required: false
+        type: string
+        default: ""
+        description: "Repository (mairie360/App_versions) told about each dev image, with the VERSIONS_APP_ID / VERSIONS_APP_PK secrets; empty: off"
     secrets:
+      # [NOUVEAU] MAIR-1473: GitHub App installed on the versions repository only.
+      VERSIONS_APP_ID:
+        required: false
+      VERSIONS_APP_PK:
+        required: false
       # [CHANGEMENT] Claude key of the AI reviews (low-quota org secret, the only Claude key a
       # pull request run receives); without it the AI parts are skipped.
       ANTHROPIC_REVIEW_API_KEY:
@@ -470,6 +481,52 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_REVIEW_API_KEY }}
           anthropic_workspace_id: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
 
+  # [NOUVEAU] MAIR-1473: the version just released goes to the versions repository, whose workflow commits
+  # it for Argo CD (it replaces argocd-image-updater on dev). Off while `versions_repository` is empty.
+  declare_dev_version:
+    name: Declare the dev version
+    if: github.ref == 'refs/heads/main' && inputs.versions_repository != '' && needs.release-dev.result == 'success'
+    needs: release-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout CICD Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mairie360/CICD
+          ref: ${{ inputs.cicd_version }}
+          path: cicd-repo
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Name of the versions repository
+        id: target
+        env:
+          VERSIONS_REPOSITORY: ${{ inputs.versions_repository }}
+        run: echo "name=${VERSIONS_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      # A GitHub App installed on the versions repository only: never the release app's key, never
+      # a personal token.
+      - name: Token limited to the versions repository
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.VERSIONS_APP_ID }}
+          private-key: ${{ secrets.VERSIONS_APP_PK }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.target.outputs.name }}
+          permission-contents: write
+
+      - name: Declare the version
+        uses: ./cicd-repo/actions/release/declare-version
+        with:
+          versions_repository: ${{ inputs.versions_repository }}
+          token: ${{ steps.token.outputs.token }}
+          images: |
+            ${{ inputs.package_name }} ${{ needs.release-dev.outputs.version }} ${{ needs.release-dev.outputs.digest }}
+
   notify-cicd-failure:
     name: Notify n8n on failure
     if: failure()
@@ -481,6 +538,7 @@ jobs:
       - unit_test
       - dev_version
       - release-dev
+      - declare_dev_version
       - main_gates
       - pr_smoke
       - gdpr_contract

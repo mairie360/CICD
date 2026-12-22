@@ -169,6 +169,10 @@ jobs:
       - name: Test the secret-scan range and flags
         run: python3 -m unittest discover -s actions/security/gitleaks/tests -v
 
+      # MAIR-1473: dev versions declared to the versions repository.
+      - name: Test the declaration of the dev versions
+        run: python3 -m unittest discover -s actions/release/declare-version/tests -v
+
       - name: Document templates actions (MAIR-1273, MAIR-1274)
         run: python3 -m unittest discover -s actions/templates/tests -v
 

@@ -37,6 +37,7 @@ a pull request run must not hold a key it does not need.
 | `ANTHROPIC_REVIEW_API_KEY` | org secret (low-quota Claude key), passed by the callers | the AI reviews: GDPR PR review, GDPR contract proposals, RGAA pre-audit, the GDPR gates of promote-prod |
 | `ANTHROPIC_API_KEY` | secret of the repo's `Prod` environment (deployment branch: `main`) | the release journal, in the `promote` job of `promote-prod.yml` only |
 | `RELEASE_APP_ID`, `RELEASE_APP_PK` | secrets of the repo's `Prod` environment (services) or `Release` environment (libraries), deployment branch `main` | the prod tag of `promote/create-release`; the version bump PR of `back-lib-cicd.yml` |
+| `VERSIONS_APP_ID`, `VERSIONS_APP_PK` | organization, limited to the service repos | `declare_dev_version` of the service stacks (MAIR-1473): a GitHub App installed on `App_versions` only, `contents: write` |
 | `PROMOTE_APP_ID`, `PROMOTE_APP_PK` | secrets of this repo's `Promote` environment, deployment branch `main` | `promote-all.yml` (MAIR-1243): a GitHub App installed on the service repos and Deploiment with `actions: write`, `contents: write`, `pull_requests: write` |
 
 The environment secrets are read by the job that names the environment, but a reusable workflow
@@ -86,6 +87,9 @@ jobs:
     secrets:
       N8N_WEBHOOK_SECRET: ${{ secrets.N8N_WEBHOOK_SECRET }}
 ```
+
+`iac_path` (default: the whole repository) limits the Trivy IaC scan to one folder, for a repository that also
+holds Helm charts or playbooks with checks of their own (`mairie360/Infra`, MAIR-1370).
 
 ## Document templates (`templates-cicd.yml`, `templates-promote.yml`, MAIR-1273, MAIR-1274)
 
@@ -298,6 +302,9 @@ the built-in rules plus allowlists for known test values. Today it only allows t
 in that file, or a `jwt_secret` elsewhere, is still reported. A repo that adds its own
 `.gitleaks.toml` replaces this default and must copy the allowlists it still needs.
 
+The shared rules let the ciphertext of a SealedSecret through (`KEY: Ag...` lines of a `secrets.yaml`,
+MAIR-1369): only the controller of one cluster can open it. Anything else in such a file is still reported.
+
 ## Image release (`actions/release/docker-release`, MAIR-416)
 
 `APIs_cicd.yml`, `BFFs-cicd.yml`, `frontend-cicd.yml` and `database_cicd.yml` release their images
@@ -458,7 +465,25 @@ build: contracts are only bumped when the code needs a new route or field), and 
 `dev-<sha>` one, passes only with the digest of `:latest`). Hard-coded moving tags and ranges fail the run before any gate, with one error per
 pin and a table in the job summary.
 
+### Dev versions declared to App_versions (`actions/release/declare-version`, MAIR-1473)
+
+With the input `versions_repository: mairie360/App_versions` and the secrets `VERSIONS_APP_ID` /
+`VERSIONS_APP_PK`, the four service workflows end a main push with the job `declare_dev_version`: one
+`repository_dispatch` (`service-version`: image, version, digest, origin) per image that `release-dev`
+published. The workflow of App_versions checks it and commits the version to `envs/dev/versions.yaml`,
+which Argo CD reads. It replaces argocd-image-updater, and there is no pull request. A refused dispatch
+fails the pipeline: an image published but not declared must be seen.
+
+- Without the input nothing changes.
+- The secrets belong to a GitHub App installed on App_versions **only**; the token of the job is limited to
+  that repository.
+- Staging and prod are not declared here: the *Release* workflow of `mairie360/Infra` moves them.
+
 ### Whole platform in one run (`promote-all.yml`, MAIR-1243)
+
+> Epic MAIR-1367: once an environment reads its versions from `mairie360/App_versions`, the third step below
+> (a pull request on `mairie360/Deploiment`) no longer applies to it. Promote the services, then run *Release* in
+> `mairie360/Infra`.
 
 A manual run of this repo (`gh workflow run promote-all.yml -R mairie360/CICD -f environment=staging
 [-f release=1.2.0] [-f dry_run=true]`) promotes every service of the platform:
