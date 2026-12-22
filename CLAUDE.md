@@ -284,7 +284,7 @@ network), `personas.mjs` (marker values per persona), `simulate.mjs` (journey pe
 steps, writes `personas.json`), `db.mjs` / `sql.mjs` (erasure, retention and content queries from
 the inventory and `schema.sql`; exit 1 on a stack column missing from the inventory), `templates.mjs` (log templates and fingerprints), `ai.mjs` (Haiku 5.5
 by default, `effort: low` except for Haiku 4.5, cache by `model:fingerprint`), `accepted.mjs`
-(`gdpr-accepted-risks.yaml`), `analyze.mjs` (the gate: deterministic leak or unaccepted `high`
+(`gdpr-accepted-risks.yaml`: a `fingerprint`, or `scope: { table, column }` for the database findings only, MAIR-1468), `analyze.mjs` (the gate: deterministic leak or unaccepted `high`
 blocks; erasure / retention are expected failures until MAIR-289, `GDPR_SIMULATION_ERASURE=enforce`).
 `browse.mjs` (fronts: the `browser` section, pages opened per persona with `tests/gdpr/privacy`
 after its journey and before its `erase` steps, `browser/{console,storage,privacy}.json`; the

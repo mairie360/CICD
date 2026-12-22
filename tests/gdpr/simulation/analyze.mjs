@@ -18,8 +18,8 @@
 // MAIR-499). Values of an erased persona outside the `keep` columns and rows
 // past their retention are reported as expected failures until the erasure is implemented
 // (MAIR-289); GDPR_SIMULATION_ERASURE=enforce makes them block.
-// AI review (ai.mjs): a "high" verdict blocks unless its fingerprint is accepted in
-// gdpr-accepted-risks.yaml. Exit 0 / 1 blocked / 2 invalid input.
+// AI review (ai.mjs): a "high" verdict blocks unless its fingerprint, or for a database
+// finding its table and column (`scope`, MAIR-1468), is accepted in gdpr-accepted-risks.yaml. Exit 0 / 1 blocked / 2 invalid input.
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,7 +27,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { loadCache, saveCache } from "../contract/ai.mjs";
 import { needles } from "../marker/marker.mjs";
 import { mask, parseLogs, serviceMatches } from "../marker/scan.mjs";
-import { parseAccepted } from "./accepted.mjs";
+import { acceptanceOf, parseAccepted } from "./accepted.mjs";
 import { aiSettings, review } from "./ai.mjs";
 import { summarizePrivacy } from "../privacy/privacy.mjs";
 import { checkRedis, parseKeys } from "./redis.mjs";
@@ -59,7 +59,7 @@ function find(text, list) {
   return list.find((n) => lower.includes(n.text.toLowerCase())) ?? null;
 }
 
-export function analyze(run, { accepted, verdicts = new Map(), enforceErasure = false }) {
+export function analyze(run, { accepted, scopes = new Map(), verdicts = new Map(), enforceErasure = false }) {
   const list = allNeedles(run.personas, run.sensitive);
   const deterministic = [];
   const masked = [];
@@ -123,7 +123,7 @@ export function analyze(run, { accepted, verdicts = new Map(), enforceErasure = 
   ];
   const findings = items
     .map((item) => ({ ...item, ...(verdicts.get(item.fingerprint) ?? { risk: null, justification: null }) }))
-    .map((f) => ({ ...f, accepted: accepted.get(f.fingerprint) ?? null }));
+    .map((f) => ({ ...f, accepted: acceptanceOf(f, { accepted, scopes }) }));
   const blockingAi = findings.filter((f) => f.risk === "high" && !f.accepted);
   const blocked = deterministic.length > 0 || blockingAi.length > 0 || (enforceErasure && expected.length > 0);
   return { deterministic, expected, findings, blockingAi, blocked, enforceErasure, logLines: run.logs.length, spanCount: spans.length };
@@ -157,10 +157,10 @@ export function summary(result, { ai, notChecked }) {
     if (shown.length > 0) {
       lines.push("| Risk | Kind | Where | Item | Why | Fingerprint |", "| --- | --- | --- | --- | --- | --- |");
       for (const f of shown.sort((a, b) => (a.risk === "high" ? -1 : 1) - (b.risk === "high" ? -1 : 1))) {
-        const risk = f.risk === "high" ? (f.accepted ? `high, accepted (${f.accepted.author}, ${f.accepted.date})` : "**high**") : "medium";
+        const risk = f.risk === "high" ? (f.accepted ? `high, accepted by ${f.accepted.rule} (${f.accepted.author}, ${f.accepted.date})` : "**high**") : "medium";
         lines.push(`| ${risk} | ${f.kind} | ${code(f.where)} | ${code(f.text.slice(0, 160))} | ${f.justification ?? ""} | ${code(f.fingerprint)} |`);
       }
-      lines.push("", "Accept a risk in `gdpr-accepted-risks.yaml` (fingerprint, reason, date, author), or fix it.", "");
+      lines.push("", "Accept a risk in `gdpr-accepted-risks.yaml` (fingerprint, or scope { table, column } for a database finding, reason, date, author), or fix it.", "");
     } else lines.push("No medium or high risk.", "");
   }
   return `${lines.join("\n")}\n`;
@@ -178,7 +178,7 @@ export async function main(argv, { env = process.env, client = null, log = conso
     console.error(`${personasFile} and ${logsFile} are required`);
     return 2;
   }
-  const { errors, accepted } = parseAccepted(acceptedFile && existsSync(acceptedFile) ? readFileSync(acceptedFile, "utf8") : null);
+  const { errors, accepted, scopes } = parseAccepted(acceptedFile && existsSync(acceptedFile) ? readFileSync(acceptedFile, "utf8") : null);
   if (errors.length > 0) {
     console.error(`${acceptedFile} is invalid:\n${errors.map((e) => `  - ${e}`).join("\n")}`);
     return 2;
@@ -210,7 +210,7 @@ export async function main(argv, { env = process.env, client = null, log = conso
   const ai = { ...settings, asked: 0, cached: 0, error: null };
   let verdicts = new Map();
   if (settings.enabled) {
-    const items = analyze(run, { accepted }).findings;
+    const items = analyze(run, { accepted, scopes }).findings;
     const cache = loadCache(settings.cache);
     const workspace = (env.ANTHROPIC_WORKSPACE_ID ?? "").trim();
     const out = await review(items, {
@@ -222,7 +222,7 @@ export async function main(argv, { env = process.env, client = null, log = conso
     verdicts = out.verdicts;
     Object.assign(ai, { asked: out.asked, cached: out.cached, error: out.error, usage: out.usage });
   }
-  const result = analyze(run, { accepted, verdicts, enforceErasure });
+  const result = analyze(run, { accepted, scopes, verdicts, enforceErasure });
   mkdirSync(reportDir, { recursive: true });
   // Fronts (MAIR-497): requests, cookies and legal links of the pages the personas opened.
   // Report-only (MAIR-292): they never change the exit code.

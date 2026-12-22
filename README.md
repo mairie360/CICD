@@ -1160,7 +1160,19 @@ risks:
     reason: the request id and the user id are needed to investigate an incident, kept 30 days
     date: 2026-10-08
     author: Quentintnrl
+  - scope: {table: users_audit_log, column: new_data}   # database findings only (MAIR-1468)
+    reason: audit trail of the accounts without their identity, kept 10 years
+    date: 2026-12-22
+    author: Quentintnrl
 ```
+
+   An entry has a `fingerprint` or a `scope`, never both. The fingerprint of a database finding holds
+   the whole value, so a new column or another test value gives the same risk a new fingerprint:
+   `scope` accepts the column instead. **It silences every future `high` finding of that column**:
+   keep it for a column whose content is known and whose reason covers any value, and prefer a
+   fingerprint elsewhere. It never applies to a log, a trace, the console or the storage, nor to the
+   deterministic checks (a persona value found still blocks). The job summary names the rule that
+   accepted each finding.
 
 **`gdpr-simulation.yaml`**:
 
