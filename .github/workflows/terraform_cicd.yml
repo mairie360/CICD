@@ -36,6 +36,12 @@ on:
         type: boolean
         default: true
         description: "Fail the pipeline on HIGH/CRITICAL Trivy misconfigurations (accepted risks go in .trivyignore)"
+      # [NOUVEAU] MAIR-1370: Infra also holds ansible/ and deploiment/, checked by jobs of their own.
+      iac_path:
+        required: false
+        type: string
+        default: "."
+        description: "Directory of the Terraform code, scanned by Semgrep and Trivy (Gitleaks always reads the commits)"
     secrets:
       N8N_WEBHOOK_SECRET:
         required: false
@@ -105,6 +111,7 @@ jobs:
         uses: ./cicd-repo/actions/security/semgrep
         with:
           config: ${{ inputs.semgrep_config }}
+          paths: ${{ inputs.iac_path }}
           fail_on_findings: ${{ inputs.semgrep_fail_on_findings }}
 
       - name: Run Gitleaks Secret Scan
@@ -113,6 +120,7 @@ jobs:
       - name: Run Trivy IaC Scan
         uses: ./cicd-repo/actions/security/terraform
         with:
+          path: ${{ inputs.iac_path }}
           fail_on_findings: ${{ inputs.iac_scan_fail_on_findings }}
 
   notify-cicd-failure:
