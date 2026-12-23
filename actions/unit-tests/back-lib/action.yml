@@ -88,7 +88,7 @@ runs:
       # lines; a full run uploads under `full`, the flag the consumers' `codecov/project` should read
       # (carried forward from the base on a partial run, see README "Impacted unit tests").
       if: steps.scope.outputs.mode != 'none' && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
       with:
         token: ${{ inputs.codecov_token }}
         files: codecov.json
