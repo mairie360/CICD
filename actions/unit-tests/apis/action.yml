@@ -58,7 +58,7 @@ runs:
     # aligné sur back-lib-cicd.yml.
     - name: Install cargo-llvm-cov
       if: steps.scope.outputs.mode != 'none'
-      uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
+      uses: taiki-e/install-action@25b140e6695dfb697fa2c3fd8e6ac3e727abcb89 # cargo-llvm-cov
 
     # [CHANGEMENT] Passe par l'alias cargo `cov` défini par le repo consommateur
     # (aligné sur la convention `cargo lint_check`). L'alias doit exécuter les tests,
